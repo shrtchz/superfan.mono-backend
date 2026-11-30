@@ -9,14 +9,11 @@ import (
 func RegisterLiveQuizV2Routes(rg *gin.RouterGroup, qc *QuizController) {
 	quizroute := rg.Group("/quiz")
 
-	// Public live quiz reads (optional auth)
-	publicReads := quizroute.Group("", middleware.OptionalAuth())
-	publicReads.GET("/live", qc.GetAllLiveQuiz)
-	publicReads.GET("/live/random/:number", qc.GetRandomLiveQuiz)
-	publicReads.GET("/live/:id", qc.GetLiveQuiz)
-
 	// Authenticated reads & answer submissions
 	authed := quizroute.Group("", middleware.InternalOrAuthRequired())
+	authed.GET("/live", qc.GetAllLiveQuiz)
+	authed.GET("/live/random/:number", qc.GetRandomLiveQuiz)
+	authed.GET("/live/:id", qc.GetLiveQuiz)
 	authed.GET("/live-answer/:id", qc.GetLiveQuizAnswerById)
 	authed.POST("/live/:id/answer", qc.SubmitLiveQuizAnswer)
 	authed.POST("/live-quiz-answer/:id", qc.SubmitLiveQuizAnswer)

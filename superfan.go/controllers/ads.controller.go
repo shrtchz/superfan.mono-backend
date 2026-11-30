@@ -490,16 +490,13 @@ func (ac *AdsController) AwardMidQuizReward(c *gin.Context) {
 func RegisterAdsRoutes(rg *gin.RouterGroup, ac *AdsController) {
 	adsGroup := rg.Group("/ads")
 	{
-		// Public/optional-auth endpoints (attach user context when JWT is present)
-		publicOrAuthed := adsGroup.Group("", middleware.OptionalAuth())
-		publicOrAuthed.GET("/placements", ac.GetPlacements)
-		publicOrAuthed.GET("/campaigns", ac.GetCampaigns)
-		publicOrAuthed.GET("/placement/:key/eligibility", ac.GetPlacementEligibility)
-		publicOrAuthed.POST("/events", ac.LogAdEvent)
-		publicOrAuthed.POST("/estimate", ac.EstimateAdCost)
-
 		// Authenticated user endpoints
 		authed := adsGroup.Group("", middleware.InternalOrAuthRequired())
+		authed.GET("/placements", ac.GetPlacements)
+		authed.GET("/campaigns", ac.GetCampaigns)
+		authed.GET("/placement/:key/eligibility", ac.GetPlacementEligibility)
+		authed.POST("/events", ac.LogAdEvent)
+		authed.POST("/estimate", ac.EstimateAdCost)
 		authed.GET("/reward-quota", ac.GetRewardAdQuota)
 		authed.POST("/test-link", ac.TestLink)
 		authed.POST("/campaigns/:id/test-link", ac.TestCampaignLink)

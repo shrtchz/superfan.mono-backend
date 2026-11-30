@@ -15,7 +15,7 @@ import {
   UseGuards
 } from '@nestjs/common';
 import { IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsOptional, IsNumber, Min } from 'class-validator';
-import { Public, Roles } from '../common/decorators';
+import { Roles } from '../common/decorators';
 import { Role } from '../common/enums/role.enum';
 import { ApiRoutes } from '../common/enums/routes.enum';
 import { JwtGuard } from '../common/guards';
@@ -142,7 +142,6 @@ export class AdminController {
     return this.adminService.resendSubAdminInvite(email.email);
   }
 
-  @Public()
   @Post('/subadmin-signup')
   @HttpCode(HttpStatus.OK)
   async subAdminSignup(@Body() dto: SubAdminDto): Promise<{ message: string }> {
@@ -179,7 +178,6 @@ export class AdminController {
     return this.adminService.deleteSubAdminInvite(inviteId);
   }
 
-  @Public()
   @Get('/invite')
   async getSubAdminByInvitetoken(
     @Query('token') token: string,
