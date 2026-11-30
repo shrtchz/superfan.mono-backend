@@ -8,18 +8,21 @@ import (
 // RegisterLiveQuizV2Routes mounts live quiz content CRUD under /v2/quiz/live*.
 func RegisterLiveQuizV2Routes(rg *gin.RouterGroup, qc *QuizController) {
 	quizroute := rg.Group("/quiz")
-	quizroute.Use(middleware.InternalOrAuthRequired())
+
+	// Public live quiz reads (optional auth)
+	publicReads := quizroute.Group("", middleware.OptionalAuth())
+	publicReads.GET("/live", qc.GetAllLiveQuiz)
+	publicReads.GET("/live/random/:number", qc.GetRandomLiveQuiz)
+	publicReads.GET("/live/:id", qc.GetLiveQuiz)
 
 	// Authenticated reads & answer submissions
-	quizroute.GET("/live", qc.GetAllLiveQuiz)
-	quizroute.GET("/live/random/:number", qc.GetRandomLiveQuiz)
-	quizroute.GET("/live/:id", qc.GetLiveQuiz)
-	quizroute.GET("/live-answer/:id", qc.GetLiveQuizAnswerById)
-	quizroute.POST("/live/:id/answer", qc.SubmitLiveQuizAnswer)
-	quizroute.POST("/live-quiz-answer/:id", qc.SubmitLiveQuizAnswer)
+	authed := quizroute.Group("", middleware.InternalOrAuthRequired())
+	authed.GET("/live-answer/:id", qc.GetLiveQuizAnswerById)
+	authed.POST("/live/:id/answer", qc.SubmitLiveQuizAnswer)
+	authed.POST("/live-quiz-answer/:id", qc.SubmitLiveQuizAnswer)
 
 	// Admin-only live quiz writes
-	adminOnly := quizroute.Group("", middleware.InternalOrAdminRequired())
+	adminOnly := authed.Group("", middleware.InternalOrAdminRequired())
 	adminOnly.POST("/live", qc.CreateLiveQuiz)
 	adminOnly.PATCH("/live/:id", qc.UpdateLiveQuiz)
 	adminOnly.PUT("/live/:id", qc.UpdateLiveQuiz)
