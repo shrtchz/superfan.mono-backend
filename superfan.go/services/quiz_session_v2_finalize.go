@@ -227,6 +227,7 @@ func (s *QuizSessionV2Service) finalizeSession(
 		referralNotification, err = awardReferralFirstTestReward(tx, req.UserID, now)
 		return err
 	}); err != nil {
+		log.Printf("[CompleteQuizSessionV2] finalize transaction failed (session=%s user=%d): %v", sessionID, req.UserID, err)
 		return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to finalize quiz session")
 	}
 	if referralNotification != nil {
@@ -348,6 +349,7 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 		referralNotification, err = awardReferralFirstTestReward(tx, req.UserID, now)
 		return err
 	}); err != nil {
+		log.Printf("[CompleteQuizSessionV2] finalize transaction failed (session=%s user=%d): %v", sessionID, req.UserID, err)
 		return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to finalize quiz session")
 	}
 	if referralNotification != nil {
