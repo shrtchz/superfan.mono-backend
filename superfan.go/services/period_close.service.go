@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"strconv"
 	"strings"
@@ -84,7 +85,10 @@ func (s *ledgerServiceImpl) GetPeriodCloseReport(ctx context.Context, period str
 		report.ClosedBy = closed.ClosedBy
 		report.ClosedAt = closed.ClosedAt.UTC().Format(time.RFC3339)
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
+		if !isTableMissingError(err) {
+			return nil, err
+		}
+		log.Printf("[LEDGER] LedgerPeriodClose table not yet migrated, skipping closed-period check: %v", err)
 	}
 
 	var totals struct {
@@ -95,7 +99,10 @@ func (s *ledgerServiceImpl) GetPeriodCloseReport(ctx context.Context, period str
 		Select(`COALESCE(SUM(debit), 0) AS debits, COALESCE(SUM(credit), 0) AS credits`).
 		Where(`"createdAt" >= ? AND "createdAt" < ?`, start, end).
 		Scan(&totals).Error; err != nil {
-		return nil, err
+		if !isTableMissingError(err) {
+			return nil, err
+		}
+		log.Printf("[LEDGER] LedgerJournalLine table not yet migrated, journal totals set to 0: %v", err)
 	}
 	report.JournalDebits = round2(totals.Debits)
 	report.JournalCredits = round2(totals.Credits)
@@ -107,7 +114,10 @@ func (s *ledgerServiceImpl) GetPeriodCloseReport(ctx context.Context, period str
 		Group(`"accountCode"`).
 		Order(`"accountCode"`).
 		Scan(&report.TrialBalance).Error; err != nil {
-		return nil, err
+		if !isTableMissingError(err) {
+			return nil, err
+		}
+		log.Printf("[LEDGER] LedgerJournalLine table not yet migrated, trial balance skipped: %v", err)
 	}
 	for index := range report.TrialBalance {
 		report.TrialBalance[index].Debit = round2(report.TrialBalance[index].Debit)
@@ -121,14 +131,21 @@ func (s *ledgerServiceImpl) GetPeriodCloseReport(ctx context.Context, period str
 
 	reconciliation, err := s.ListReconciliation(1, 1, "Exception", "")
 	if err != nil {
-		return nil, err
+		if !isTableMissingError(err) {
+			return nil, err
+		}
+		log.Printf("[LEDGER] reconciliation tables not yet migrated, exception count set to 0: %v", err)
+	} else {
+		report.ReconExceptions = reconciliation.Total
 	}
-	report.ReconExceptions = reconciliation.Total
 
 	if err := s.db.WithContext(ctx).Model(&models.LedgerApproval{}).
 		Where(`UPPER(COALESCE("status", '')) = ?`, "AWAITING APPROVAL").
 		Count(&report.PendingApprovals).Error; err != nil {
-		return nil, err
+		if !isTableMissingError(err) {
+			return nil, err
+		}
+		log.Printf("[LEDGER] LedgerApproval table not yet migrated, pending approvals set to 0: %v", err)
 	}
 
 	if err := s.db.WithContext(ctx).Model(&models.WalletTransaction{}).
@@ -136,7 +153,10 @@ func (s *ledgerServiceImpl) GetPeriodCloseReport(ctx context.Context, period str
 		Where(`UPPER(COALESCE("status", '')) IN ?`, []string{"SUCCESS", "COMPLETED"}).
 		Where(`NOT EXISTS (SELECT 1 FROM "LedgerJournalLine" jl WHERE jl."transactionId" = "WalletTransaction".id)`).
 		Count(&report.MissingJournalCount).Error; err != nil {
-		return nil, err
+		if !isTableMissingError(err) {
+			return nil, err
+		}
+		log.Printf("[LEDGER] LedgerJournalLine table not yet migrated, missing journal count set to 0: %v", err)
 	}
 
 	tieOut, err := accounting.ReconcileWalletsAndLedger(ctx, s.db)
@@ -212,6 +232,10 @@ func (s *ledgerServiceImpl) ListClosedPeriods(ctx context.Context) ([]models.Led
 	if err := s.db.WithContext(ctx).
 		Order(`"period" DESC`).
 		Find(&periods).Error; err != nil {
+		if isTableMissingError(err) {
+			log.Printf("[LEDGER] LedgerPeriodClose table not yet migrated, returning empty list: %v", err)
+			return []models.LedgerPeriodClose{}, nil
+		}
 		return nil, err
 	}
 	return periods, nil
@@ -226,6 +250,10 @@ func (s *ledgerServiceImpl) periodLocked(at time.Time) (bool, error) {
 	if err := s.db.Model(&models.LedgerPeriodClose{}).
 		Where(`"period" = ?`, at.UTC().Format("2006-01")).
 		Count(&count).Error; err != nil {
+		if isTableMissingError(err) {
+			log.Printf("[LEDGER] LedgerPeriodClose table not yet migrated, treating period as unlocked: %v", err)
+			return false, nil
+		}
 		return false, err
 	}
 	return count > 0, nil

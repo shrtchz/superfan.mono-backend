@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"sort"
 	"strings"
@@ -298,7 +299,10 @@ func (s *ledgerServiceImpl) loadReconciliationCandidates() ([]reconCandidate, er
 
 	var statements []models.ReconciliationStatementRow
 	if err := s.db.Order(`"createdAt" DESC`).Limit(reconciliationMaxSourceRows).Find(&statements).Error; err != nil {
-		return nil, err
+		if !isTableMissingError(err) {
+			return nil, err
+		}
+		log.Printf("[LEDGER] ReconciliationStatementRow table not yet migrated, skipping statement rows: %v", err)
 	}
 	for _, statement := range statements {
 		statementDate := statement.CreatedAt
@@ -378,6 +382,10 @@ func (s *ledgerServiceImpl) lookupLedgerTransactions(candidates []reconCandidate
 func (s *ledgerServiceImpl) loadReconciliationResolutions() (map[string]models.ReconciliationResolution, error) {
 	var resolutions []models.ReconciliationResolution
 	if err := s.db.Find(&resolutions).Error; err != nil {
+		if isTableMissingError(err) {
+			log.Printf("[LEDGER] ReconciliationResolution table not yet migrated, no resolutions loaded: %v", err)
+			return map[string]models.ReconciliationResolution{}, nil
+		}
 		return nil, err
 	}
 	byKey := make(map[string]models.ReconciliationResolution, len(resolutions))
