@@ -72,6 +72,14 @@ func RegisterLedgerRoutes(router *gin.RouterGroup, lc *LedgerController) {
 		ledgerGroup.GET("/reconciliation/entries", lc.GetLedgerReconciliation)
 		ledgerGroup.POST("/reconciliation/resolve", lc.ResolveLedgerReconciliation)
 		ledgerGroup.POST("/reconciliation/import", lc.ImportLedgerReconciliation)
+		ledgerGroup.POST("/reconciliation/bank-statement/preview", lc.PreviewBankStatement)
+		ledgerGroup.POST("/reconciliation/bank-statement/import", lc.ImportBankStatement)
+		ledgerGroup.GET("/bank-profiles", lc.ListBankProfiles)
+		ledgerGroup.POST("/bank-profiles", lc.CreateBankProfile)
+		ledgerGroup.PATCH("/bank-profiles/:id", lc.UpdateBankProfile)
+		ledgerGroup.DELETE("/bank-profiles/:id", lc.DeleteBankProfile)
+		ledgerGroup.GET("/provider-reports/status", lc.GetProviderReportsStatus)
+		ledgerGroup.POST("/provider-reports/pull", lc.PullProviderReport)
 		ledgerGroup.GET("/period-close", lc.GetPeriodClose)
 		ledgerGroup.POST("/period-close", lc.ClosePeriod)
 		ledgerGroup.GET("/period-close/pack", lc.GetPeriodClosePack)
@@ -301,6 +309,138 @@ func (lc *LedgerController) ImportLedgerReconciliation(c *gin.Context) {
 	}
 
 	utils.Success(c, http.StatusCreated, "Statement rows imported", gin.H{"imported": imported})
+}
+
+func (lc *LedgerController) ListBankProfiles(c *gin.Context) {
+	profiles, err := lc.ledgerService.ListBankProfiles(c.Request.Context())
+	if err != nil {
+		sendReconciliationError(c, err)
+		return
+	}
+	utils.Success(c, http.StatusOK, "Bank profiles retrieved successfully", gin.H{"profiles": profiles})
+}
+
+func (lc *LedgerController) CreateBankProfile(c *gin.Context) {
+	var body services.BankProfileInput
+	if err := c.ShouldBindJSON(&body); err != nil {
+		utils.SendError(c, http.StatusBadRequest, "INVALID_BODY", "Invalid bank profile payload")
+		return
+	}
+	actor, err := resolveLedgerActor(c, body.CreatedBy)
+	if err != nil {
+		utils.SendError(c, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
+		return
+	}
+	body.CreatedBy = actor
+	profile, err := lc.ledgerService.CreateBankProfile(c.Request.Context(), body)
+	if err != nil {
+		sendReconciliationError(c, err)
+		return
+	}
+	utils.Success(c, http.StatusCreated, "Bank profile created", profile)
+}
+
+func (lc *LedgerController) UpdateBankProfile(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		utils.SendError(c, http.StatusBadRequest, "INVALID_ID", "Invalid bank profile id")
+		return
+	}
+	var body services.BankProfileInput
+	if err := c.ShouldBindJSON(&body); err != nil {
+		utils.SendError(c, http.StatusBadRequest, "INVALID_BODY", "Invalid bank profile payload")
+		return
+	}
+	profile, err := lc.ledgerService.UpdateBankProfile(c.Request.Context(), uint(id), body)
+	if err != nil {
+		if errors.Is(err, services.ErrBankProfileNotFound) {
+			utils.SendError(c, http.StatusNotFound, "BANK_PROFILE_NOT_FOUND", err.Error())
+			return
+		}
+		sendReconciliationError(c, err)
+		return
+	}
+	utils.Success(c, http.StatusOK, "Bank profile updated", profile)
+}
+
+func (lc *LedgerController) DeleteBankProfile(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		utils.SendError(c, http.StatusBadRequest, "INVALID_ID", "Invalid bank profile id")
+		return
+	}
+	if err := lc.ledgerService.DeleteBankProfile(c.Request.Context(), uint(id)); err != nil {
+		if errors.Is(err, services.ErrBankProfileNotFound) {
+			utils.SendError(c, http.StatusNotFound, "BANK_PROFILE_NOT_FOUND", err.Error())
+			return
+		}
+		sendReconciliationError(c, err)
+		return
+	}
+	utils.Success(c, http.StatusOK, "Bank profile deleted", nil)
+}
+
+func (lc *LedgerController) PreviewBankStatement(c *gin.Context) {
+	var body services.BankStatementImportInput
+	if err := c.ShouldBindJSON(&body); err != nil {
+		utils.SendError(c, http.StatusBadRequest, "INVALID_BODY", "Invalid bank statement preview payload")
+		return
+	}
+	preview, err := lc.ledgerService.PreviewBankStatement(c.Request.Context(), body)
+	if err != nil {
+		sendReconciliationError(c, err)
+		return
+	}
+	utils.Success(c, http.StatusOK, "Bank statement previewed", preview)
+}
+
+func (lc *LedgerController) ImportBankStatement(c *gin.Context) {
+	var body services.BankStatementImportInput
+	if err := c.ShouldBindJSON(&body); err != nil {
+		utils.SendError(c, http.StatusBadRequest, "INVALID_BODY", "Invalid bank statement import payload")
+		return
+	}
+	actor, err := resolveLedgerActor(c, body.ImportedBy)
+	if err != nil {
+		utils.SendError(c, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
+		return
+	}
+	body.ImportedBy = actor
+	result, err := lc.ledgerService.ImportBankStatement(c.Request.Context(), body)
+	if err != nil {
+		sendReconciliationError(c, err)
+		return
+	}
+	utils.Success(c, http.StatusCreated, "Bank statement imported", result)
+}
+
+func (lc *LedgerController) GetProviderReportsStatus(c *gin.Context) {
+	statuses, err := lc.ledgerService.ListProviderReportStatuses(c.Request.Context())
+	if err != nil {
+		sendReconciliationError(c, err)
+		return
+	}
+	utils.Success(c, http.StatusOK, "Provider report statuses retrieved", gin.H{"providers": statuses})
+}
+
+func (lc *LedgerController) PullProviderReport(c *gin.Context) {
+	var body services.ProviderReportPullInput
+	if err := c.ShouldBindJSON(&body); err != nil {
+		utils.SendError(c, http.StatusBadRequest, "INVALID_BODY", "Invalid provider report pull payload")
+		return
+	}
+	actor, err := resolveLedgerActor(c, body.PulledBy)
+	if err != nil {
+		utils.SendError(c, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
+		return
+	}
+	body.PulledBy = actor
+	result, err := lc.ledgerService.PullProviderReport(c.Request.Context(), body)
+	if err != nil {
+		sendReconciliationError(c, err)
+		return
+	}
+	utils.Success(c, http.StatusOK, "Provider report pulled", result)
 }
 
 func ledgerFilters(c *gin.Context) map[string]interface{} {
