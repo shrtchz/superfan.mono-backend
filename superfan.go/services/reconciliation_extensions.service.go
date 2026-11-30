@@ -304,8 +304,11 @@ func (s *ledgerServiceImpl) existingStatementRefs(ctx context.Context, sourceTyp
 	var refs []string
 	if err := s.db.WithContext(ctx).
 		Model(&models.ReconciliationStatementRow{}).
-		Where(`"sourceType" = ?`, sourceType).
+		Where(`"sourceType" = ? AND "providerRef" IS NOT NULL`, sourceType).
 		Pluck(`"providerRef"`, &refs).Error; err != nil {
+		if isTableMissingError(err) {
+			return map[string]bool{}, nil
+		}
 		return nil, err
 	}
 	out := make(map[string]bool, len(refs))
@@ -321,6 +324,7 @@ func (s *ledgerServiceImpl) existingLedgerRefs(ctx context.Context) (map[string]
 	var refs []string
 	if err := s.db.WithContext(ctx).
 		Model(&models.WalletTransaction{}).
+		Where(`"trx_ref" IS NOT NULL`).
 		Pluck(`trx_ref`, &refs).Error; err != nil {
 		return nil, err
 	}

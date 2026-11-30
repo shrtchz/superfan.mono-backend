@@ -79,6 +79,9 @@ type reconCandidate struct {
 }
 
 func (s *ledgerServiceImpl) ListReconciliation(page, limit int, status, search string) (*ReconciliationResult, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database connection is not initialised (DATABASE_URL may not be set)")
+	}
 	if page < 1 {
 		page = 1
 	}
@@ -210,7 +213,10 @@ func (s *ledgerServiceImpl) loadReconciliationCandidates() ([]reconCandidate, er
 		Order(`"createdAt" DESC`).
 		Limit(reconciliationMaxSourceRows).
 		Find(&bankTransfers).Error; err != nil {
-		return nil, err
+		if !isTableMissingError(err) {
+			return nil, err
+		}
+		log.Printf("[LEDGER] BankTransfer table not yet migrated, skipping bank transfers: %v", err)
 	}
 	for _, bankTx := range bankTransfers {
 		ref := firstNonEmpty(bankTx.TransactionReference, bankTx.PaymentReference)
@@ -245,7 +251,10 @@ func (s *ledgerServiceImpl) loadReconciliationCandidates() ([]reconCandidate, er
 
 	var cardFundings []models.CardFunding
 	if err := s.db.Order(`"createdAt" DESC`).Limit(reconciliationMaxSourceRows).Find(&cardFundings).Error; err != nil {
-		return nil, err
+		if !isTableMissingError(err) {
+			return nil, err
+		}
+		log.Printf("[LEDGER] CardFunding table not yet migrated, skipping card fundings: %v", err)
 	}
 	for _, funding := range cardFundings {
 		provider := providerFromReference(funding.Reference)
@@ -269,7 +278,10 @@ func (s *ledgerServiceImpl) loadReconciliationCandidates() ([]reconCandidate, er
 
 	var payouts []models.Payout
 	if err := s.db.Order(`"createdAt" DESC`).Limit(reconciliationMaxSourceRows).Find(&payouts).Error; err != nil {
-		return nil, err
+		if !isTableMissingError(err) {
+			return nil, err
+		}
+		log.Printf("[LEDGER] Payout table not yet migrated, skipping payouts: %v", err)
 	}
 	for _, payout := range payouts {
 		source := "Payout"
@@ -326,10 +338,14 @@ func (s *ledgerServiceImpl) loadReconciliationCandidates() ([]reconCandidate, er
 	return candidates, nil
 }
 
+func normalizeRef(ref string) string {
+	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(ref), "|", "-"))
+}
+
 func (s *ledgerServiceImpl) lookupLedgerTransactions(candidates []reconCandidate) (map[string]*reconLedgerTx, error) {
 	unique := make(map[string]struct{})
 	for _, candidate := range candidates {
-		ref := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(candidate.item.ProviderBankRef), "|", "-"))
+		ref := normalizeRef(candidate.item.ProviderBankRef)
 		if ref != "" {
 			unique[ref] = struct{}{}
 		}
