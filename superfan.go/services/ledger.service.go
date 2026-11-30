@@ -25,6 +25,14 @@ type LedgerService interface {
 	ListReconciliation(page, limit int, status, search string) (*ReconciliationResult, error)
 	ResolveReconciliation(rowKey, note, resolvedBy string) (*models.ReconciliationResolution, error)
 	ImportReconciliationRows(sourceType, source, importedBy string, rows []ReconciliationImportRow) (int, error)
+	ListBankProfiles(ctx context.Context) ([]models.BankStatementProfile, error)
+	CreateBankProfile(ctx context.Context, input BankProfileInput) (*models.BankStatementProfile, error)
+	UpdateBankProfile(ctx context.Context, id uint, input BankProfileInput) (*models.BankStatementProfile, error)
+	DeleteBankProfile(ctx context.Context, id uint) error
+	PreviewBankStatement(ctx context.Context, input BankStatementImportInput) (*BankStatementPreviewResult, error)
+	ImportBankStatement(ctx context.Context, input BankStatementImportInput) (*BankStatementImportResult, error)
+	ListProviderReportStatuses(ctx context.Context) ([]models.ProviderReportPull, error)
+	PullProviderReport(ctx context.Context, input ProviderReportPullInput) (*ProviderReportPullResult, error)
 	GetPeriodCloseReport(ctx context.Context, period string) (*PeriodCloseReport, error)
 	ClosePeriod(ctx context.Context, input ClosePeriodInput) (*models.LedgerPeriodClose, error)
 	ListClosedPeriods(ctx context.Context) ([]models.LedgerPeriodClose, error)
@@ -43,6 +51,8 @@ func NewLedgerService(db *gorm.DB) LedgerService {
 			&models.ReconciliationStatementRow{},
 			&models.ReconciliationResolution{},
 			&models.LedgerPeriodClose{},
+			&models.BankStatementProfile{},
+			&models.ProviderReportPull{},
 		); err != nil {
 			log.Printf("[LEDGER] auto-migrate failed: %v", err)
 		}

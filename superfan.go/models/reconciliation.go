@@ -38,3 +38,43 @@ type ReconciliationResolution struct {
 func (ReconciliationResolution) TableName() string {
 	return "ReconciliationResolution"
 }
+
+// BankStatementProfile stores a saved bank statement layout (columns + reading rules)
+// so future PDF/CSV/Excel uploads in the same format map automatically.
+type BankStatementProfile struct {
+	ID                 uint                   `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
+	Name               string                 `gorm:"column:name;not null" json:"name"`
+	AccountCode        string                 `gorm:"column:accountCode;default:1010" json:"accountCode"`
+	AccountName        string                 `gorm:"column:accountName;default:1010 Cash / Bank" json:"accountName"`
+	FileType           string                 `gorm:"column:fileType;default:CSV" json:"fileType"`
+	DateFormat         string                 `gorm:"column:dateFormat;default:DD/MM/YYYY" json:"dateFormat"`
+	Columns            map[string]string      `gorm:"column:columns;type:jsonb;serializer:json" json:"columns"`
+	ReadingRules       map[string]interface{} `gorm:"column:readingRules;type:jsonb;serializer:json" json:"readingRules"`
+	LastClosingBalance *float64               `gorm:"column:lastClosingBalance" json:"lastClosingBalance"`
+	LastUsedAt         *time.Time             `gorm:"column:lastUsedAt" json:"lastUsedAt"`
+	CreatedBy          *string                `gorm:"column:createdBy" json:"createdBy"`
+	CreatedAt          time.Time              `gorm:"column:createdAt" json:"createdAt"`
+	UpdatedAt          time.Time              `gorm:"column:updatedAt" json:"updatedAt"`
+}
+
+func (BankStatementProfile) TableName() string {
+	return "BankStatementProfile"
+}
+
+// ProviderReportPull tracks nightly (2:00 AM) and manual settlement report pulls per provider.
+type ProviderReportPull struct {
+	ID                uint       `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
+	Provider          string     `gorm:"column:provider;uniqueIndex" json:"provider"`
+	Schedule          string     `gorm:"column:schedule;default:02:00 UTC" json:"schedule"`
+	LastPullAt        *time.Time `gorm:"column:lastPullAt" json:"lastPullAt"`
+	LastReportDate    *string    `gorm:"column:lastReportDate" json:"lastReportDate"`
+	LastStatus        string     `gorm:"column:lastStatus;default:Ready" json:"lastStatus"`
+	LastImportedCount int        `gorm:"column:lastImportedCount;default:0" json:"lastImportedCount"`
+	LastPulledBy      *string    `gorm:"column:lastPulledBy" json:"lastPulledBy"`
+	CreatedAt         time.Time  `gorm:"column:createdAt" json:"createdAt"`
+	UpdatedAt         time.Time  `gorm:"column:updatedAt" json:"updatedAt"`
+}
+
+func (ProviderReportPull) TableName() string {
+	return "ProviderReportPull"
+}
