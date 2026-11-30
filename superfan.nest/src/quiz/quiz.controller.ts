@@ -20,7 +20,7 @@ import {
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Public, Roles } from '../common/decorators';
+import { Roles } from '../common/decorators';
 import { ApiRoutes } from '../common/enums/routes.enum';
 import { Role } from '../common/enums/role.enum';
 import { JwtGuard } from '../common/guards';
@@ -480,7 +480,6 @@ async getOngoingLiveQuiz(@Req() req: any, @Param('id', ParseIntPipe) id: number)
   }
 }
 
-  @Public()
   @Get('/get-completed/:streamId')
   getCompletedLiveQuizWithStreamId(@Param('streamId') streamId: number) {
     try {
@@ -490,7 +489,6 @@ async getOngoingLiveQuiz(@Req() req: any, @Param('id', ParseIntPipe) id: number)
     }
   }
 
-  @Public()
   @Get('/get-live-quiz/:id')
   getLiveQuiz(@Param('id') id: string) {
     try {
