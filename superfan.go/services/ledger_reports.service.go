@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"log"
 	"math"
 	"strings"
 	"time"
@@ -105,7 +106,11 @@ func (s *ledgerServiceImpl) GetLedgerReports(ctx context.Context, month string) 
 		Group(`"accountCode"`).
 		Order(`"accountCode"`).
 		Scan(&cumulative).Error; err != nil {
-		return nil, err
+		if isTableMissingError(err) {
+			log.Printf("[LEDGER] LedgerJournalLine table not yet migrated, reports will be empty: %v", err)
+		} else {
+			return nil, err
+		}
 	}
 
 	reports.TrialBalance, reports.TrialBalanceTotals.Debit, reports.TrialBalanceTotals.Credit = buildTrialBalanceRows(cumulative)
@@ -119,7 +124,11 @@ func (s *ledgerServiceImpl) GetLedgerReports(ctx context.Context, month string) 
 		Group(`"accountCode"`).
 		Order(`"accountCode"`).
 		Scan(&monthly).Error; err != nil {
-		return nil, err
+		if isTableMissingError(err) {
+			log.Printf("[LEDGER] LedgerJournalLine table not yet migrated, monthly P&L will be empty: %v", err)
+		} else {
+			return nil, err
+		}
 	}
 	revenueRows, expenseRows, revenueTotal, expenseTotal := buildProfitLoss(monthly)
 	reports.RevenueTotal = revenueTotal
@@ -150,7 +159,11 @@ func (s *ledgerServiceImpl) GetLedgerReports(ctx context.Context, month string) 
 		Group(`"accountName"`).
 		Order(`"accountName"`).
 		Scan(&reports.ProviderClearing).Error; err != nil {
-		return nil, err
+		if isTableMissingError(err) {
+			log.Printf("[LEDGER] LedgerJournalLine table not yet migrated, provider clearing will be empty: %v", err)
+		} else {
+			return nil, err
+		}
 	}
 	for index := range reports.ProviderClearing {
 		reports.ProviderClearing[index].Account = strings.TrimSpace(reports.ProviderClearing[index].Account)

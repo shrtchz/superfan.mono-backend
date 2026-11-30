@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"math/rand"
 	"strings"
@@ -203,6 +204,10 @@ func (s *ledgerServiceImpl) ListLedgerApprovals(page, limit int, status, search 
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
+		if isTableMissingError(err) {
+			log.Printf("[LEDGER] LedgerApproval table not yet migrated, returning empty list: %v", err)
+			return []models.LedgerApproval{}, 0, nil
+		}
 		return nil, 0, err
 	}
 
@@ -213,6 +218,10 @@ func (s *ledgerServiceImpl) ListLedgerApprovals(page, limit int, status, search 
 		Limit(limit).
 		Find(&approvals).Error
 	if err != nil {
+		if isTableMissingError(err) {
+			log.Printf("[LEDGER] LedgerApproval table not yet migrated, returning empty list: %v", err)
+			return []models.LedgerApproval{}, 0, nil
+		}
 		return nil, 0, err
 	}
 	return approvals, total, nil

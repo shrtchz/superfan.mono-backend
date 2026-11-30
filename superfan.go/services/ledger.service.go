@@ -60,6 +60,23 @@ func NewLedgerService(db *gorm.DB) LedgerService {
 	return &ledgerServiceImpl{db: db}
 }
 
+// isTableMissingError returns true when PostgreSQL reports that a relation
+// (table) or column does not exist yet — which can happen during the window
+// between deploying new code and AutoMigrate completing on a live server.
+// Error codes: 42P01 = undefined_table, 42703 = undefined_column,
+//              42P07 = duplicate_table (should not cause 500 but guard anyway).
+func isTableMissingError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "does not exist") ||
+		strings.Contains(msg, "undefined table") ||
+		strings.Contains(msg, "undefined column") ||
+		strings.Contains(msg, "42p01") ||
+		strings.Contains(msg, "42703")
+}
+
 // columnQuote wraps camelCase column names in double-quotes so PostgreSQL
 // treats them as case-sensitive identifiers. Without this, PostgreSQL
 // lowercases unquoted names and the WHERE clause matches nothing.
