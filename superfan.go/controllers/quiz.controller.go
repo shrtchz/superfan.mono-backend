@@ -90,6 +90,12 @@ func buildLiveQuizResponse(liveQuiz *models.LiveQuiz) gin.H {
 		"recipients":                 liveQuiz.Recipients,
 		"unitPrize":                  liveQuiz.UnitPrize,
 		"showAnswer":                 liveQuiz.ShowAnswer,
+		"postQuizToComment":          liveQuiz.PostQuizToComment,
+		"postToComments":             liveQuiz.PostQuizToComment,
+		"createdByUserId":            liveQuiz.CreatedByUserID,
+		"createdByName":              liveQuiz.CreatedByName,
+		"createdByUsername":          liveQuiz.CreatedByUsername,
+		"createdByAvatar":            liveQuiz.CreatedByAvatar,
 		"quizScheduleDate":           liveQuiz.QuizScheduleDate.UTC().Format(time.RFC3339),
 		"quizFinishDate":             liveQuiz.QuizFinishDate.UTC().Format(time.RFC3339),
 		"imageLink":                  liveQuiz.ImageLink,
@@ -766,6 +772,12 @@ func (q *QuizController) GetRandomLiveQuiz(c *gin.Context) {
 			"recipients":           quizzes[i].Recipients,
 			"unitPrize":            quizzes[i].UnitPrize,
 			"showAnswer":           quizzes[i].ShowAnswer,
+			"postQuizToComment":    quizzes[i].PostQuizToComment,
+			"postToComments":       quizzes[i].PostQuizToComment,
+			"createdByUserId":      quizzes[i].CreatedByUserID,
+			"createdByName":        quizzes[i].CreatedByName,
+			"createdByUsername":    quizzes[i].CreatedByUsername,
+			"createdByAvatar":      quizzes[i].CreatedByAvatar,
 			"quizScheduleDate":     quizzes[i].QuizScheduleDate.UTC().Format(time.RFC3339),
 			"quizFinishDate":       quizzes[i].QuizFinishDate.UTC().Format(time.RFC3339),
 			"imageLink":            quizzes[i].ImageLink,
@@ -873,6 +885,23 @@ func (qc *QuizController) UpdateLiveQuiz(c *gin.Context) {
 	}
 	if _, ok := raw["showAnswer"]; ok {
 		liveQuiz.ShowAnswer = patchQuiz.ShowAnswer
+	}
+	if _, ok := raw["postQuizToComment"]; ok {
+		liveQuiz.PostQuizToComment = patchQuiz.PostQuizToComment
+	} else if _, ok := raw["postToComments"]; ok {
+		liveQuiz.PostQuizToComment = patchQuiz.PostQuizToComment
+	}
+	if _, ok := raw["createdByUserId"]; ok {
+		liveQuiz.CreatedByUserID = patchQuiz.CreatedByUserID
+	}
+	if _, ok := raw["createdByName"]; ok {
+		liveQuiz.CreatedByName = patchQuiz.CreatedByName
+	}
+	if _, ok := raw["createdByUsername"]; ok {
+		liveQuiz.CreatedByUsername = patchQuiz.CreatedByUsername
+	}
+	if _, ok := raw["createdByAvatar"]; ok {
+		liveQuiz.CreatedByAvatar = patchQuiz.CreatedByAvatar
 	}
 	if _, ok := raw["quizScheduleDate"]; ok {
 		liveQuiz.QuizScheduleDate = patchQuiz.QuizScheduleDate
@@ -1073,6 +1102,17 @@ func mapToLiveQuiz(raw map[string]interface{}) (*models.LiveQuiz, error) {
 	quiz.TypedAnswer = strings.TrimSpace(asString(raw["typedAnswer"]))
 	quiz.IsTypedAnswer = asBool(raw["isTypedAnswer"])
 	quiz.ShowAnswer = asBool(raw["showAnswer"])
+	if _, ok := raw["postQuizToComment"]; ok {
+		quiz.PostQuizToComment = asBool(raw["postQuizToComment"])
+	} else if _, ok := raw["postToComments"]; ok {
+		quiz.PostQuizToComment = asBool(raw["postToComments"])
+	}
+	if createdByID, err := asInt(raw["createdByUserId"]); err == nil && createdByID > 0 {
+		quiz.CreatedByUserID = createdByID
+	}
+	quiz.CreatedByName = strings.TrimSpace(asString(raw["createdByName"]))
+	quiz.CreatedByUsername = strings.TrimSpace(asString(raw["createdByUsername"]))
+	quiz.CreatedByAvatar = strings.TrimSpace(asString(raw["createdByAvatar"]))
 	quiz.Options = asStringSlice(raw["options"])
 	quiz.ImageLink = asStringSlice(raw["imageLink"])
 	quiz.CustomCountdownLabel = strings.TrimSpace(asString(raw["customCountdownLabel"]))

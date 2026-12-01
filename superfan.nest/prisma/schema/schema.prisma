@@ -74,6 +74,7 @@ model User {
   lastStreakDate          DateTime? // last date a streak was counted
   questionPreference      QuestionPreference?
   timePreference          TimePreference?
+  submissionMode          String?                 @default("interval")
   twoFactorEnabled        Boolean                  @default(false)
   twoFactorMethod         String? // 'authenticator' | 'phone'
   twoFactorSecret         String? // Base32 TOTP secret

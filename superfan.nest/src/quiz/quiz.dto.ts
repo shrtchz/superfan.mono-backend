@@ -115,6 +115,30 @@ export class CreateLiveQuizDto {
   @IsOptional()
   @IsNumber()
   jackpotAmount: number;
+
+  @IsOptional()
+  @IsBoolean()
+  postQuizToComment?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  postToComments?: boolean;
+
+  @IsOptional()
+  @IsNumber()
+  createdByUserId?: number;
+
+  @IsOptional()
+  @IsString()
+  createdByName?: string;
+
+  @IsOptional()
+  @IsString()
+  createdByUsername?: string;
+
+  @IsOptional()
+  @IsString()
+  createdByAvatar?: string;
 }
 
 export class UpdateLiveQuizDto {
@@ -150,6 +174,30 @@ export class UpdateLiveQuizDto {
   @IsOptional()
   @IsBoolean()
   showAnswer?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  postQuizToComment?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  postToComments?: boolean;
+
+  @IsOptional()
+  @IsNumber()
+  createdByUserId?: number;
+
+  @IsOptional()
+  @IsString()
+  createdByName?: string;
+
+  @IsOptional()
+  @IsString()
+  createdByUsername?: string;
+
+  @IsOptional()
+  @IsString()
+  createdByAvatar?: string;
 
   @IsOptional()
   @IsNumber()
