@@ -1,3 +1,4 @@
+import { Optional } from '@nestjs/common';
 import {
   ConnectedSocket,
   MessageBody,
@@ -11,6 +12,7 @@ import {
 import { Server, Socket } from 'socket.io';
 import { Role } from '../common/enums/role.enum';
 import { authenticateSocketClient } from '../common/utils/ws-auth.util';
+import { NotificationService } from '../notification/notification.service';
 import { prisma } from '../prisma/prisma';
 
 const SOCKET_CORS_ORIGINS = [
@@ -41,7 +43,9 @@ export class TaskChatGateway
   @WebSocketServer()
   server: Server;
 
-  constructor() {}
+  constructor(
+    @Optional() private readonly notificationService?: NotificationService,
+  ) {}
 
   private users = new Map<number, string>(); // userId -> socketId
 
@@ -71,6 +75,7 @@ export class TaskChatGateway
 
     if (user) {
       this.users.set(user.id, client.id);
+      client.join(`user-${user.id}`);
       console.log(`User ${user.id} connected`);
     }
   }
@@ -243,6 +248,32 @@ export class TaskChatGateway
 
     // 📡 Emit to room
     this.server.to(`task-${taskId}`).emit('newMessage', enrichedMessage);
+
+    // 🔔 Notify the other participant
+    try {
+      const task = await prisma.task.findUnique({
+        where: { id: taskId },
+        select: { title: true, userId: true, assignerId: true },
+      });
+      if (task) {
+        const recipientId =
+          Number(task.userId) === senderId
+            ? Number(task.assignerId)
+            : Number(task.userId);
+        if (recipientId && recipientId !== senderId) {
+          const senderFirstName =
+            sender?.firstName?.trim() || sender?.username || 'Someone';
+          await this.notificationService?.createNotification?.(
+            recipientId,
+            `New message on "${task.title}"`,
+            `${senderFirstName}: ${data.message}`,
+            'task_message',
+          );
+        }
+      }
+    } catch (err) {
+      console.error('[TaskChatGateway] Failed to create chat notification:', err);
+    }
 
     return enrichedMessage;
   }

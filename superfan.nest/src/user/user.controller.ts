@@ -108,8 +108,8 @@ export class UserController {
   @Public()
   @Post('/auth/login')
   @HttpCode(HttpStatus.OK)
-  async loginUser(@Body() dto: LoginDto) {
-    return this.userService.signinUser(dto);
+  async loginUser(@Body() dto: LoginDto, @RealIp() ip: string) {
+    return this.userService.signinUser(dto, ip);
   }
 
   @Public()
