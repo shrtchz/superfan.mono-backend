@@ -446,12 +446,19 @@ export class AdminService {
 
   async acceptInvitedSubAdmin(dto: SubAdminDto): Promise<any> {
     try {
+      const normalizedUsername = dto.username?.trim();
+      if (!normalizedUsername || !/^[a-zA-Z0-9_-]+$/.test(normalizedUsername)) {
+        throw new BadRequestException(
+          'Username can only contain letters, numbers, - and _.',
+        );
+      }
+
       const plainPassword = dto.password;
       const password = await argon.hash(dto.password);
 
       // confirm username does not exist
       const check_username = await prisma.user.findFirst({
-        where: { username: dto.username },
+        where: { username: normalizedUsername },
       });
 
       if (check_username) {
@@ -501,7 +508,7 @@ export class AdminService {
         const clerkUser = await this.clerkService.getClient().users.createUser({
           emailAddress: [inviteEmail],
           password: plainPassword,
-          username: dto.username,
+          username: normalizedUsername,
           firstName: dto.firstName,
           lastName: dto.lastName || '',
           skipPasswordChecks: true,
@@ -540,6 +547,12 @@ export class AdminService {
         if (existing?.id) {
           clerkUserId = existing.id;
         } else {
+          const firstClerkError = clerkError?.errors?.[0];
+          const clerkDetail =
+            firstClerkError?.longMessage || firstClerkError?.message;
+          if (clerkDetail) {
+            throw new BadRequestException(clerkDetail);
+          }
           throw new InternalServerErrorException(
             'Could not create Clerk account for this admin. Please contact support.',
           );
@@ -552,7 +565,7 @@ export class AdminService {
           email: inviteEmail,
           firstName: dto.firstName,
           lastName: dto.lastName,
-          username: dto.username,
+          username: normalizedUsername,
           password,
           phone: dto.phone,
           clerkUserId,
