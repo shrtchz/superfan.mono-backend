@@ -98,11 +98,27 @@ export class TaskService {
       },
     });
 
-    // 🔥 Emit task assignment
-    const socketId = this.gateway.getUserSocket(dto.userId);
+    // 🔥 Emit task assignment to all open sessions of the assignee
+    if (this.gateway?.server) {
+      this.gateway.server.to(`user-${dto.userId}`).emit('taskAssigned', create_task);
+      const socketId = this.gateway.getUserSocket?.(dto.userId);
+      if (socketId) {
+        this.gateway.server.to(socketId).emit('taskAssigned', create_task);
+      }
+    }
 
-    if (socketId && this.gateway.server) {
-      this.gateway.server.to(socketId).emit('taskAssigned', create_task);
+    // 🔔 Persist + push real-time notification for task assignment
+    try {
+      const assignerName =
+        assigner.firstName?.trim() || assigner.username || 'Admin';
+      await this.notificationService?.createNotification?.(
+        dto.userId,
+        'New Task Assigned',
+        `${assignerName} assigned you a task: "${create_task.title}"`,
+        'task_assigned',
+      );
+    } catch (err) {
+      console.error('[TaskService] Failed to create task assignment notification:', err);
     }
 
     return {
@@ -162,6 +178,28 @@ export class TaskService {
       this.gateway.server
         .to(`task-${data.taskId}`)
         .emit('newMessage', enrichedMessage);
+    }
+
+    // 🔔 Notify the other participant
+    try {
+      if (task.userId != null && task.assignerId != null) {
+        const recipientId =
+          Number(task.userId) === Number(data.senderId)
+            ? Number(task.assignerId)
+            : Number(task.userId);
+        if (recipientId && recipientId !== Number(data.senderId)) {
+          const senderFirstName =
+            sender?.firstName?.trim() || sender?.username || 'Someone';
+          await this.notificationService?.createNotification?.(
+            recipientId,
+            `New message on "${task.title}"`,
+            `${senderFirstName}: ${data.message}`,
+            'task_message',
+          );
+        }
+      }
+    } catch (err) {
+      console.error('[TaskService] Failed to create chat notification:', err);
     }
 
     return enrichedMessage;
@@ -317,7 +355,7 @@ export class TaskService {
   async updateTask(id: string, dto: TaskDto, requesterId?: number) {
     const taskId = Number(id);
     await this.assertTaskParticipant(taskId, requesterId);
-    return prisma.task.update({
+    const updated = await prisma.task.update({
       where: { id: taskId },
       data: {
         title: dto.title,
@@ -326,6 +364,11 @@ export class TaskService {
         status: dto.status,
       },
     });
+    if (this.gateway?.server && updated) {
+      this.gateway.server.to(`user-${updated.userId}`).emit('taskUpdated', updated);
+      this.gateway.server.to(`user-${updated.assignerId}`).emit('taskUpdated', updated);
+    }
+    return updated;
   }
 
   async findAllTasks(requesterId?: number) {
@@ -345,6 +388,15 @@ export class TaskService {
     const deleted_task = await prisma.task.delete({
       where: { id },
     });
+
+    if (this.gateway?.server && deleted_task) {
+      this.gateway.server
+        .to(`user-${deleted_task.userId}`)
+        .emit('taskDeleted', { id: deleted_task.id });
+      this.gateway.server
+        .to(`user-${deleted_task.assignerId}`)
+        .emit('taskDeleted', { id: deleted_task.id });
+    }
 
     return {
       message: 'Tasks deleted successfully',

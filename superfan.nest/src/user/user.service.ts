@@ -794,7 +794,7 @@ export class UserService {
     return { verified: true, clerkUserId: clerkUser.id, user };
   }
 
-  async signinUser(dto: LoginDto): Promise<any> {
+  async signinUser(dto: LoginDto, ip?: string): Promise<any> {
     let user = await prisma.user.findFirst({
       where: {
         OR: [
@@ -879,13 +879,17 @@ export class UserService {
           .filter((name) => name !== 'home') || [];
     }
 
+    const effectiveIp =
+      dto.ip_address?.trim() || this.rateLimiter.normalizeIp(ip) || undefined;
+    const effectiveLocation = dto.location?.trim() || undefined;
+
     await prisma.user.update({
       where: { id: user.id },
       data: {
         login_timestamp: new Date(),
         isOnline: true,
-        ip_address: dto.ip_address,
-        location: dto.location,
+        ...(effectiveIp ? { ip_address: effectiveIp } : {}),
+        ...(effectiveLocation ? { location: effectiveLocation } : {}),
       },
     });
 
