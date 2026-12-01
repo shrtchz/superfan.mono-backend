@@ -60,14 +60,12 @@ export class NotificationGateway
 
   registerUser(userId: number | string, client: Socket) {
     this.clients.set(String(userId), client.id);
+    client.join(`notif-user-${userId}`);
   }
 
   sendNotificationToUser(userId: number | string, notification: any) {
-    const socketId = this.clients.get(String(userId));
-
-    if (socketId) {
-      this.server.to(socketId).emit('notification', notification);
-    }
+    if (!this.server) return;
+    this.server.to(`notif-user-${userId}`).emit('notification', notification);
   }
 
   sendVersusEvent(userIds: (number | string)[], event: string, payload: any) {
