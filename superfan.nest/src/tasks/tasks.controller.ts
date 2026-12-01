@@ -48,36 +48,44 @@ export class TaskController {
   @Roles(Role.superadmin, Role.subadmin)
   @Post('/create-task')
   @HttpCode(HttpStatus.OK)
-  async createTask(@Body() dto: TaskDto) {
-    return this.taskService.createTask(dto);
+  async createTask(@Body() dto: TaskDto, @Req() req: any) {
+    return this.taskService.createTask({
+      ...dto,
+      assignerId: Number(req.user.id),
+    });
   }
 
   @Post('/send-message')
   async sendMessage(
     @Body()
     dto: TaskMessageDto,
+    @Req() req: any,
   ) {
-    return this.taskService.sendMessage(dto);
+    return this.taskService.sendMessage({
+      ...dto,
+      senderId: Number(req.user.id),
+    });
   }
 
   @Get('/:taskId/messages')
   @HttpCode(HttpStatus.OK)
-  async fetchMessages(@Param('taskId') taskId: number) {
-    return this.taskService.fetchMessages(taskId);
+  async fetchMessages(
+    @Param('taskId') taskId: number,
+    @Req() req: any,
+  ) {
+    return this.taskService.fetchMessages(Number(taskId), Number(req.user.id));
   }
 
   // ✏️ Edit
   @Patch('/edit-task-message/:id')
   editMessage(
     @Param('id', ParseIntPipe) id: number,
-    @Body() body: { userId: number; message: string },
+    @Body() body: { userId?: number; message: string },
     @Req() req: any,
   ) {
-    this.assertOwnerOrAdmin(req, body.userId);
-    const effectiveUserId = this.isAdmin(req) ? body.userId : req.user.id;
     return this.taskService.editMessage(
       id,
-      effectiveUserId,
+      Number(req.user.id),
       body.message,
     );
   }
@@ -86,9 +94,11 @@ export class TaskController {
   @Delete('/delete-task-message/:messageId')
   deleteMessage(
     @Param('messageId') messageId: string,
+    @Req() req: any,
   ) {
     return this.taskService.deleteMessage(
       messageId,
+      Number(req.user.id),
     );
   }
 
@@ -96,8 +106,24 @@ export class TaskController {
   @Roles(Role.superadmin, Role.subadmin)
   @Put('/:id/edit-task')
   @HttpCode(HttpStatus.OK)
-  async editTask(@Param('id') id: string, @Body() dto: TaskDto) {
-    return this.taskService.updateTask(id, dto);
+  async editTask(
+    @Param('id') id: string,
+    @Body() dto: TaskDto,
+    @Req() req: any,
+  ) {
+    return this.taskService.updateTask(id, dto, Number(req.user.id));
+  }
+
+  @UseGuards(RoleGuard)
+  @Roles(Role.superadmin, Role.subadmin)
+  @Patch('/:id')
+  @HttpCode(HttpStatus.OK)
+  async patchTask(
+    @Param('id') id: string,
+    @Body() dto: TaskDto,
+    @Req() req: any,
+  ) {
+    return this.taskService.updateTask(id, dto, Number(req.user.id));
   }
 
   @Get('/recent-activities')
@@ -116,14 +142,14 @@ export class TaskController {
   @UseGuards(RoleGuard)
   @Roles(Role.superadmin, Role.subadmin)
   @Delete('/tasks')
-  deleteAllTasks() {
-    return this.taskService.deleteAllTasks();
+  deleteAllTasks(@Req() req: any) {
+    return this.taskService.deleteAllTasks(Number(req.user.id));
   }
 
   @Get('/')
   @HttpCode(HttpStatus.OK)
-  getAllTasks() {
-    return this.taskService.findAllTasks();
+  getAllTasks(@Req() req: any) {
+    return this.taskService.findAllTasks(Number(req.user.id));
   }
 
   @Get('/referrals/:userId')
@@ -163,9 +189,10 @@ export class TaskController {
     @Query() query: GetTasksQueryDto,
     @Req() req: any,
   ) {
-    this.assertOwnerOrAdmin(req, +userId);
-    const effectiveUserId = this.isAdmin(req) ? +userId : req.user.id;
-    return this.taskService.findTasksByUserId(effectiveUserId, query.status);
+    if (Number(req.user?.id) !== Number(userId)) {
+      throw new ForbiddenException('You can only access your own tasks');
+    }
+    return this.taskService.findTasksByUserId(Number(req.user.id), query.status);
   }
 
   @UseGuards(RoleGuard)
@@ -453,14 +480,14 @@ async exportUserPayouts(
   @UseGuards(RoleGuard)
   @Roles(Role.superadmin, Role.subadmin)
   @Delete('/delete-task/:id')
-  deleteTaskById(@Param('id', ParseIntPipe) id: number) {
-    return this.taskService.deleteTasks(id);
+  deleteTaskById(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
+    return this.taskService.deleteTasks(id, Number(req.user.id));
   }
 
   @UseGuards(RoleGuard)
   @Roles(Role.superadmin, Role.subadmin)
   @Delete('/tasks/:id')
-  deleteTask(@Param('id', ParseIntPipe) id: number) {
-    return this.taskService.deleteTasks(id);
+  deleteTask(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
+    return this.taskService.deleteTasks(id, Number(req.user.id));
   }
 }

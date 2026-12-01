@@ -76,8 +76,8 @@ export class AnalyticsController {
   @UseGuards(RoleGuard)
   @Roles(Role.superadmin, Role.subadmin)
   @Get('/pending-tasks')
-  async getAllPendingTaskCount() {
-    return this.taskService.getAllPendingTaskCount();
+  async getAllPendingTaskCount(@Req() req: any) {
+    return this.taskService.getAllPendingTaskCount(Number(req.user.id));
   }
 
   @UseGuards(RoleGuard)
