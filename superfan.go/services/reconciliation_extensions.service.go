@@ -87,6 +87,7 @@ type BankStatementImportResult struct {
 type ProviderReportRowInput struct {
 	Reference   string  `json:"reference"`
 	Date        string  `json:"date"`
+	Type        string  `json:"type"`
 	ClientName  string  `json:"clientName"`
 	Gross       float64 `json:"gross"`
 	Fee         float64 `json:"fee"`
@@ -102,30 +103,42 @@ type ProviderReportPullInput struct {
 	ReportDate     string                   `json:"reportDate"`
 	PulledBy       string                   `json:"pulledBy"`
 	DraftUnmatched bool                     `json:"draftUnmatched"`
+	Preview        bool                     `json:"preview"`
 	Rows           []ProviderReportRowInput `json:"rows"`
 }
 
 type ProviderReportCheckedLine struct {
-	Reference    string  `json:"reference"`
-	Gross        float64 `json:"gross"`
-	Fee          float64 `json:"fee"`
-	Net          float64 `json:"net"`
-	MathValid    bool    `json:"mathValid"`
-	FeeMatches   bool    `json:"feeMatches"`
-	Result       string  `json:"result"` // Matched | Already imported | Exception | In transit | Reversed OK
-	Reason       string  `json:"reason"`
-	ApprovalID   *uint   `json:"approvalId,omitempty"`
+	Reference   string  `json:"reference"`
+	Type        string  `json:"type"`
+	ClientName  string  `json:"clientName"`
+	Gross       float64 `json:"gross"`
+	Fee         float64 `json:"fee"`
+	Net         float64 `json:"net"`
+	Currency    string  `json:"currency"`
+	Status      string  `json:"status"`
+	MathValid   bool    `json:"mathValid"`
+	FeeMatches  bool    `json:"feeMatches"`
+	Result      string  `json:"result"` // Matched | Already imported | Exception | In transit | Reversed OK
+	Reason      string  `json:"reason"`
+	ApprovalID  *uint   `json:"approvalId,omitempty"`
+	ApprovalRef string  `json:"approvalRef,omitempty"`
 }
 
 type ProviderReportPullResult struct {
-	Provider         string                      `json:"provider"`
-	ReportDate       string                      `json:"reportDate"`
-	Imported         int                         `json:"imported"`
-	Skipped          int                         `json:"skipped"`
-	Exceptions       int                         `json:"exceptions"`
-	InTransit        int                         `json:"inTransit"`
-	DraftedApprovals int                         `json:"draftedApprovals"`
-	Lines            []ProviderReportCheckedLine `json:"lines"`
+	Provider            string                      `json:"provider"`
+	ReportDate          string                      `json:"reportDate"`
+	Imported            int                         `json:"imported"`
+	NewLines            int                         `json:"newLines"`
+	Skipped             int                         `json:"skipped"`
+	Exceptions          int                         `json:"exceptions"`
+	InTransit           int                         `json:"inTransit"`
+	InTransitAmount     float64                     `json:"inTransitAmount"`
+	ReversedCount       int                         `json:"reversedCount"`
+	MathValidAll        bool                        `json:"mathValidAll"`
+	MathErrors          int                         `json:"mathErrors"`
+	DraftedApprovals    int                         `json:"draftedApprovals"`
+	DraftedApprovalRefs []string                    `json:"draftedApprovalRefs,omitempty"`
+	Lines               []ProviderReportCheckedLine `json:"lines"`
 }
 
 var canonicalReportProviders = []string{"Monnify", "Flutterwave", "Bitnob", "Bachs"}
@@ -570,6 +583,117 @@ func (s *ledgerServiceImpl) ListProviderReportStatuses(ctx context.Context) ([]m
 	return pulls, nil
 }
 
+func (s *ledgerServiceImpl) loadProviderSourceRows(ctx context.Context, provider string) ([]ProviderReportRowInput, error) {
+	rows := make([]ProviderReportRowInput, 0, 64)
+
+	var bankTransfers []models.BankTransfer
+	if err := s.db.WithContext(ctx).
+		Where(`UPPER(COALESCE(CAST("status" AS TEXT), '')) IN ?`, []string{"PAID", "SUCCESS", "COMPLETED", "FAILED", "PENDING"}).
+		Order(`"createdAt" DESC`).
+		Limit(200).
+		Find(&bankTransfers).Error; err != nil && !isTableMissingError(err) {
+		return nil, err
+	}
+	for _, bt := range bankTransfers {
+		ref := firstNonEmpty(bt.TransactionReference, bt.PaymentReference)
+		if ref == "" {
+			continue
+		}
+		if p := providerFromReference(ref); p != "" && !strings.EqualFold(p, provider) {
+			continue
+		} else if p == "" && !strings.EqualFold(provider, "Monnify") {
+			continue
+		}
+		paidAt := bt.RequestTime
+		if bt.PaidAt != nil {
+			paidAt = *bt.PaidAt
+		} else if bt.CompletedAt != nil {
+			paidAt = *bt.CompletedAt
+		}
+		gross := bt.Amount
+		if gross <= 0 {
+			gross = bt.TotalPayable
+		}
+		net := round2(gross - bt.Fee)
+		rows = append(rows, ProviderReportRowInput{
+			Reference:   ref,
+			Date:        paidAt.UTC().Format("2006-01-02"),
+			Type:        "Collection",
+			ClientName:  strings.TrimSpace(bt.AccountName),
+			Gross:       round2(gross),
+			Fee:         round2(bt.Fee),
+			Net:         net,
+			Currency:    "NGN",
+			Status:      bt.Status,
+			Description: firstNonEmpty(bt.BankName, provider+" collection"),
+			IsReversed:  strings.EqualFold(bt.Status, "FAILED"),
+		})
+	}
+
+	var cardFundings []models.CardFunding
+	if err := s.db.WithContext(ctx).Order(`"createdAt" DESC`).Limit(200).Find(&cardFundings).Error; err != nil && !isTableMissingError(err) {
+		return nil, err
+	}
+	for _, cf := range cardFundings {
+		if strings.TrimSpace(cf.Reference) == "" {
+			continue
+		}
+		if !strings.EqualFold(providerFromReference(cf.Reference), provider) {
+			continue
+		}
+		rows = append(rows, ProviderReportRowInput{
+			Reference:   cf.Reference,
+			Date:        cf.CreatedAt.UTC().Format("2006-01-02"),
+			Type:        "Collection",
+			ClientName:  "",
+			Gross:       round2(cf.Amount),
+			Fee:         0,
+			Net:         round2(cf.Amount),
+			Currency:    defaultCurrency(cf.Currency),
+			Status:      cf.Status,
+			Description: provider + " card funding",
+			IsReversed:  strings.EqualFold(cf.Status, "FAILED"),
+		})
+	}
+
+	var payouts []models.Payout
+	if err := s.db.WithContext(ctx).Order(`"createdAt" DESC`).Limit(200).Find(&payouts).Error; err != nil && !isTableMissingError(err) {
+		return nil, err
+	}
+	for _, p := range payouts {
+		ref := firstNonEmpty(p.Reference, derefString(p.ProviderRef))
+		if ref == "" {
+			continue
+		}
+		prov := derefString(p.Provider)
+		if prov == "" {
+			prov = providerFromReference(ref)
+		}
+		if !strings.EqualFold(prov, provider) {
+			continue
+		}
+		settled := p.CreatedAt
+		if p.ProcessedAt != nil {
+			settled = *p.ProcessedAt
+		}
+		rows = append(rows, ProviderReportRowInput{
+			Reference:   ref,
+			Date:        settled.UTC().Format("2006-01-02"),
+			Type:        "Disbursement",
+			ClientName:  "",
+			Gross:       round2(p.Amount),
+			Fee:         0,
+			Net:         round2(p.Amount),
+			Currency:    defaultCurrency(p.Currency),
+			Status:      p.Status,
+			Description: provider + " payout",
+			IsReversed:  strings.EqualFold(p.Status, "FAILED"),
+		})
+	}
+
+	return rows, nil
+}
+
 func (s *ledgerServiceImpl) PullProviderReport(ctx context.Context, input ProviderReportPullInput) (*ProviderReportPullResult, error) {
 	if s.db == nil {
 		return nil, errors.New("database not initialized")
@@ -577,6 +701,15 @@ func (s *ledgerServiceImpl) PullProviderReport(ctx context.Context, input Provid
 	provider, err := normalizeProviderName(input.Provider)
 	if err != nil {
 		return nil, err
+	}
+
+	sourceRows := input.Rows
+	if len(sourceRows) == 0 {
+		loaded, loadErr := s.loadProviderSourceRows(ctx, provider)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		sourceRows = loaded
 	}
 
 	existingProviderRefs, err := s.existingStatementRefs(ctx, "provider")
@@ -595,42 +728,62 @@ func (s *ledgerServiceImpl) PullProviderReport(ctx context.Context, input Provid
 	}
 
 	res := &ProviderReportPullResult{
-		Provider:   provider,
-		ReportDate: reportDate,
-		Lines:      make([]ProviderReportCheckedLine, 0, len(input.Rows)),
+		Provider:     provider,
+		ReportDate:   reportDate,
+		MathValidAll: true,
+		Lines:        make([]ProviderReportCheckedLine, 0, len(sourceRows)),
 	}
 
 	var toInsert []models.ReconciliationStatementRow
-	for _, row := range input.Rows {
+	for _, row := range sourceRows {
 		ref := strings.TrimSpace(row.Reference)
 		if ref == "" {
 			continue
 		}
 		expectedNet := round2(row.Gross - row.Fee)
 		mathValid := math.Abs(expectedNet-round2(row.Net)) <= 0.01
+		if !mathValid {
+			res.MathValidAll = false
+			res.MathErrors++
+		}
+
+		lineType := strings.TrimSpace(row.Type)
+		if lineType == "" {
+			lineType = "Collection"
+		}
+		lineStatus := strings.TrimSpace(row.Status)
+		if lineStatus == "" {
+			lineStatus = "Successful"
+		}
 
 		checked := ProviderReportCheckedLine{
 			Reference:  ref,
+			Type:       lineType,
+			ClientName: strings.TrimSpace(row.ClientName),
 			Gross:      round2(row.Gross),
 			Fee:        round2(row.Fee),
 			Net:        round2(row.Net),
+			Currency:   defaultCurrency(row.Currency),
+			Status:     lineStatus,
 			MathValid:  mathValid,
 			FeeMatches: mathValid,
 		}
 
 		if existingProviderRefs[normalizeRef(ref)] {
 			checked.Result = "Already imported"
-			checked.Reason = "Skipped duplicate provider line"
+			checked.Reason = "Already in Reconciliation. Skipped."
 			res.Skipped++
 			res.Lines = append(res.Lines, checked)
 			continue
 		}
 
-		statusLower := strings.ToLower(strings.TrimSpace(row.Status))
+		res.NewLines++
+		statusLower := strings.ToLower(lineStatus)
 		if isFailedStatus(statusLower) {
 			if row.IsReversed {
 				checked.Result = "Reversed OK"
-				checked.Reason = "Failed payment already reversed"
+				checked.Reason = "Failed payment already reversed in the journal"
+				res.ReversedCount++
 			} else {
 				checked.Result = "Exception"
 				checked.Reason = "Failed payment not reversed in journal"
@@ -640,15 +793,16 @@ func (s *ledgerServiceImpl) PullProviderReport(ctx context.Context, input Provid
 			checked.Result = "In transit"
 			checked.Reason = "Settlement pending bank statement confirmation"
 			res.InTransit++
+			res.InTransitAmount = round2(res.InTransitAmount + round2(row.Net))
 		} else if existingLedger[normalizeRef(ref)] {
 			checked.Result = "Matched"
-			checked.Reason = "Matched to journal by provider reference"
+			checked.Reason = "Matched to journal by " + provider + " reference"
 		} else {
 			checked.Result = "Exception"
-			checked.Reason = "No deposit in journal"
+			checked.Reason = "No deposit in the journal for this reference"
 			res.Exceptions++
 
-			if input.DraftUnmatched && row.Gross > 0 {
+			if !input.Preview && input.DraftUnmatched && row.Gross > 0 {
 				debitAmt := round2(row.Gross)
 				creditAmt := round2(row.Gross)
 				approval, appErr := s.CreateLedgerApproval(CreateLedgerApprovalInput{
@@ -679,7 +833,9 @@ func (s *ledgerServiceImpl) PullProviderReport(ctx context.Context, input Provid
 				})
 				if appErr == nil && approval != nil {
 					checked.ApprovalID = &approval.ID
+					checked.ApprovalRef = approval.Reference
 					res.DraftedApprovals++
+					res.DraftedApprovalRefs = append(res.DraftedApprovalRefs, approval.Reference)
 				}
 			}
 		}
@@ -697,6 +853,10 @@ func (s *ledgerServiceImpl) PullProviderReport(ctx context.Context, input Provid
 			CreatedAt:     now,
 		})
 		res.Lines = append(res.Lines, checked)
+	}
+
+	if input.Preview {
+		return res, nil
 	}
 
 	if len(toInsert) > 0 {
