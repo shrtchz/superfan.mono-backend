@@ -324,6 +324,7 @@ export class UserService {
       testLevel: user.testLevel,
       questionPreference: user.questionPreference,
       timePreference: user.timePreference,
+      submissionMode: (user as any).submissionMode ?? 'interval',
       onboarded,
       isOnboarded: onboarded,
     };
@@ -600,6 +601,7 @@ export class UserService {
         testLevel: dto.testLevel,
         questionPreference: questionMap[dto.questionPreference],
         timePreference: timeMap[dto.timePreference],
+        ...(dto.submissionMode ? { submissionMode: dto.submissionMode } : {}),
       },
       select: {
         id: true,
@@ -609,6 +611,7 @@ export class UserService {
         testLevel: true,
         questionPreference: true,
         timePreference: true,
+        submissionMode: true,
       },
     });
 
@@ -641,6 +644,7 @@ export class UserService {
         testLevel: true,
         questionPreference: true,
         timePreference: true,
+        submissionMode: true,
       },
     });
 

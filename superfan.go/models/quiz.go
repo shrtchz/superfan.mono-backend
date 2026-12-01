@@ -66,6 +66,11 @@ type LiveQuiz struct {
 	Recipients                 int                    `json:"recipients" bson:"recipients"`
 	UnitPrize                  float64                `json:"unitPrize" bson:"unitPrize"`
 	ShowAnswer                 bool                   `json:"showAnswer" bson:"showAnswer"`
+	PostQuizToComment          bool                   `json:"postQuizToComment" bson:"postQuizToComment"`
+	CreatedByUserID            int                    `json:"createdByUserId,omitempty" bson:"createdByUserId,omitempty"`
+	CreatedByName              string                 `json:"createdByName,omitempty" bson:"createdByName,omitempty"`
+	CreatedByUsername          string                 `json:"createdByUsername,omitempty" bson:"createdByUsername,omitempty"`
+	CreatedByAvatar            string                 `json:"createdByAvatar,omitempty" bson:"createdByAvatar,omitempty"`
 	QuizScheduleDate           time.Time              `json:"quizScheduleDate" bson:"quizScheduleDate"`
 	QuizFinishDate             time.Time              `json:"quizFinishDate" bson:"quizFinishDate"`
 	ImageLink                  []string               `json:"imageLink,omitempty" bson:"imageLink,omitempty"`

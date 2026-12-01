@@ -1980,6 +1980,299 @@ async hasSubmittedLiveQuizForStream(
     return response.data;
   }
 
+  async getLiveQuizCommentThreads() {
+    let rawAll: any = null;
+    try {
+      rawAll = await this.getAllLiveQuiz();
+    } catch (error) {
+      this.logger.warn(
+        `Failed to fetch live quizzes for comment threads: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return { success: true, data: [] };
+    }
+
+    const quizList: any[] = Array.isArray(rawAll)
+      ? rawAll
+      : Array.isArray(rawAll?.data)
+        ? rawAll.data
+        : Array.isArray(rawAll?.quizzes)
+          ? rawAll.quizzes
+          : [];
+
+    const nowMs = Date.now();
+    const endedPostedQuizzes = quizList
+      .filter((quiz) => {
+        const shouldPost = Boolean(quiz?.postQuizToComment ?? quiz?.postToComments);
+        if (!shouldPost) return false;
+        const finishRaw = quiz?.quizFinishDate;
+        if (!finishRaw) return false;
+        const finishMs = new Date(finishRaw).getTime();
+        return Number.isFinite(finishMs) && nowMs >= finishMs;
+      })
+      .sort((a, b) => {
+        const aMs = new Date(a?.quizFinishDate ?? 0).getTime();
+        const bMs = new Date(b?.quizFinishDate ?? 0).getTime();
+        return bMs - aMs;
+      });
+
+    if (!endedPostedQuizzes.length) {
+      return { success: true, data: [] };
+    }
+
+    const endedQuizIds = endedPostedQuizzes
+      .map((q) => String(q?.id ?? q?._id ?? '').trim())
+      .filter(Boolean);
+
+    if (!endedQuizIds.length) {
+      return { success: true, data: [] };
+    }
+
+    const ongoingRows = await prisma.ongoingLiveQuiz.findMany({
+      where: {
+        quizIds: { hasSome: endedQuizIds },
+      },
+      select: {
+        userId: true,
+        questions: true,
+        answers: true,
+        updatedAt: true,
+        createdAt: true,
+      },
+    });
+
+    const participantUserIds = new Set<number>();
+    const adminUserIds = new Set<number>();
+
+    for (const q of endedPostedQuizzes) {
+      const adminId = Number(q?.createdByUserId);
+      if (Number.isFinite(adminId) && adminId > 0) {
+        adminUserIds.add(adminId);
+      }
+    }
+
+    for (const row of ongoingRows) {
+      const uid = Number(row.userId);
+      if (Number.isFinite(uid) && uid > 0) {
+        participantUserIds.add(uid);
+      }
+    }
+
+    const allUserIds = Array.from(new Set([...participantUserIds, ...adminUserIds]));
+    const users = allUserIds.length
+      ? await prisma.user.findMany({
+          where: { id: { in: allUserIds } },
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            username: true,
+            profilePicture: true,
+          },
+        })
+      : [];
+
+    const userMap = new Map(users.map((u) => [u.id, u]));
+
+    let fallbackAdmin: {
+      id?: number;
+      name: string;
+      username?: string;
+      profileImage?: string;
+    } | null = null;
+
+    const needsFallbackAdmin = endedPostedQuizzes.some(
+      (q) => !Number(q?.createdByUserId) && !q?.createdByName,
+    );
+    if (needsFallbackAdmin) {
+      const superAdminUser = await prisma.user.findFirst({
+        where: { roleName: { in: ['superadmin', 'subadmin'] } },
+        orderBy: { id: 'asc' },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          username: true,
+          profilePicture: true,
+        },
+      });
+      if (superAdminUser) {
+        const fullName =
+          [superAdminUser.firstName, superAdminUser.lastName]
+            .filter(Boolean)
+            .join(' ')
+            .trim() ||
+          superAdminUser.username ||
+          'Admin';
+        fallbackAdmin = {
+          id: superAdminUser.id,
+          name: fullName,
+          username: superAdminUser.username || undefined,
+          profileImage: superAdminUser.profilePicture || undefined,
+        };
+      }
+    }
+
+    const formatOptionAnswer = (
+      rawAnswer: string,
+      options: unknown[],
+      isTypedAnswer: boolean,
+    ) => {
+      const trimmed = rawAnswer.trim();
+      if (!trimmed) return '';
+      if (isTypedAnswer || !Array.isArray(options) || !options.length) {
+        return trimmed;
+      }
+      const idx = options.findIndex(
+        (opt) => String(opt ?? '').trim().toLowerCase() === trimmed.toLowerCase(),
+      );
+      return idx >= 0 ? `${String.fromCharCode(65 + idx)}. ${trimmed}` : trimmed;
+    };
+
+    const threads: any[] = [];
+
+    for (const quiz of endedPostedQuizzes) {
+      const quizId = String(quiz?.id ?? quiz?._id ?? '').trim();
+      if (!quizId) continue;
+
+      const options = Array.isArray(quiz?.options) ? quiz.options : [];
+      const isTypedAnswer = Boolean(quiz?.isTypedAnswer);
+      const showAnswer = Boolean(quiz?.showAnswer);
+      const rawCorrect = String(
+        isTypedAnswer
+          ? quiz?.typedAnswer || quiz?.answer || ''
+          : quiz?.answer || '',
+      ).trim();
+
+      const perUserResponse = new Map<
+        number,
+        {
+          userId: number;
+          firstName?: string;
+          lastName?: string;
+          username: string;
+          displayName: string;
+          profileImage?: string;
+          selectedAnswer: string;
+          formattedAnswer: string;
+          submittedAt: string;
+          isCorrect?: boolean;
+        }
+      >();
+
+      for (const row of ongoingRows) {
+        const uid = Number(row.userId);
+        if (!Number.isFinite(uid) || uid <= 0) continue;
+
+        const answers = Array.isArray(row.answers)
+          ? (row.answers as Array<Record<string, any>>)
+          : [];
+        const matchedAnswer = answers.find(
+          (a) => String(a?.quizId ?? '').trim() === quizId,
+        );
+        const selectedAnswer = String(matchedAnswer?.selectedAnswer ?? '').trim();
+        if (!selectedAnswer) continue;
+
+        const user = userMap.get(uid);
+        const displayName =
+          [user?.firstName, user?.lastName].filter(Boolean).join(' ').trim() ||
+          user?.username ||
+          `User #${uid}`;
+        const submittedAtDate = matchedAnswer?.submittedAt
+          ? new Date(matchedAnswer.submittedAt)
+          : row.updatedAt ?? row.createdAt ?? new Date();
+        const submittedAtMs = Number.isNaN(submittedAtDate.getTime())
+          ? Date.now()
+          : submittedAtDate.getTime();
+
+        const existing = perUserResponse.get(uid);
+        if (existing && new Date(existing.submittedAt).getTime() >= submittedAtMs) {
+          continue;
+        }
+
+        perUserResponse.set(uid, {
+          userId: uid,
+          firstName: user?.firstName || undefined,
+          lastName: user?.lastName || undefined,
+          username: user?.username || displayName,
+          displayName,
+          profileImage: user?.profilePicture || undefined,
+          selectedAnswer,
+          formattedAnswer: formatOptionAnswer(selectedAnswer, options, isTypedAnswer),
+          submittedAt: new Date(submittedAtMs).toISOString(),
+          ...(showAnswer && rawCorrect
+            ? {
+                isCorrect:
+                  selectedAnswer.toLowerCase() === rawCorrect.toLowerCase(),
+              }
+            : {}),
+        });
+      }
+
+      const responses = Array.from(perUserResponse.values()).sort(
+        (a, b) =>
+          new Date(a.submittedAt).getTime() - new Date(b.submittedAt).getTime(),
+      );
+
+      // Only show previously answered live quizzes
+      if (responses.length === 0) {
+        continue;
+      }
+
+      const createdById = Number(quiz?.createdByUserId);
+      const adminUser =
+        Number.isFinite(createdById) && createdById > 0
+          ? userMap.get(createdById)
+          : undefined;
+      const adminDisplayName =
+        [adminUser?.firstName, adminUser?.lastName]
+          .filter(Boolean)
+          .join(' ')
+          .trim() ||
+        quiz?.createdByName ||
+        adminUser?.username ||
+        quiz?.createdByUsername ||
+        fallbackAdmin?.name ||
+        'Admin';
+      const adminAvatar =
+        adminUser?.profilePicture ||
+        quiz?.createdByAvatar ||
+        fallbackAdmin?.profileImage ||
+        undefined;
+
+      threads.push({
+        quizId,
+        question: String(quiz?.question ?? '').trim(),
+        options,
+        isTypedAnswer,
+        showAnswer,
+        ...(showAnswer && rawCorrect
+          ? {
+              correctAnswer: formatOptionAnswer(
+                rawCorrect,
+                options,
+                isTypedAnswer,
+              ),
+            }
+          : {}),
+        quizScheduleDate: quiz?.quizScheduleDate,
+        quizFinishDate: quiz?.quizFinishDate,
+        admin: {
+          id: adminUser?.id ?? (Number.isFinite(createdById) ? createdById : fallbackAdmin?.id),
+          name: adminDisplayName,
+          username:
+            adminUser?.username ||
+            quiz?.createdByUsername ||
+            fallbackAdmin?.username ||
+            undefined,
+          profileImage: adminAvatar,
+        },
+        responses,
+      });
+    }
+
+    return { success: true, data: threads };
+  }
+
   async getAllQuizSubmissions() {
     const response = await firstValueFrom(
       this.httpService.get(`${this.baseUrl}/get-quiz-submissions`),

@@ -51,6 +51,7 @@ export class AutoSeedService implements OnApplicationBootstrap {
       `ALTER TABLE "AdCampaign" ADD COLUMN IF NOT EXISTS "guaranteedDailyViews" INTEGER NOT NULL DEFAULT 1000`,
       `ALTER TABLE "AdCampaign" ADD COLUMN IF NOT EXISTS "pausedByAdmin" BOOLEAN NOT NULL DEFAULT false`,
       `ALTER TABLE "AdCampaign" ADD COLUMN IF NOT EXISTS "approvedByAdmin" BOOLEAN NOT NULL DEFAULT false`,
+      `ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "submissionMode" TEXT DEFAULT 'interval'`,
     ];
 
     for (const statement of statements) {
@@ -199,6 +200,7 @@ export class AutoSeedService implements OnApplicationBootstrap {
         "lastStreakDate" TIMESTAMP(3),
         "questionPreference" "QuestionPreference",
         "timePreference" "TimePreference",
+        "submissionMode" TEXT DEFAULT 'interval',
         "accountReference" TEXT
       )`,
 

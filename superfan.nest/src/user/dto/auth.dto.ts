@@ -175,6 +175,10 @@ export class UpdateOnboardingDto {
 
   @IsIn(['5', '15', '30', '45', '60', 'unlimited', 'timefree'])
   timePreference: string;
+
+  @IsOptional()
+  @IsIn(['interval', 'end_of_quiz'])
+  submissionMode?: 'interval' | 'end_of_quiz';
 }
 
 export class UserDto {

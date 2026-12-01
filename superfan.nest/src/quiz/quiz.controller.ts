@@ -648,6 +648,17 @@ async getOngoingLiveQuiz(@Req() req: any, @Param('id', ParseIntPipe) id: number)
     }
   }
 
+  @Get('/live-quiz-comment-threads')
+  getLiveQuizCommentThreads() {
+    try {
+      return this.quizService.getLiveQuizCommentThreads();
+    } catch (error) {
+      throw failureResponse(
+        error.message || 'Failed to get live quiz comment threads',
+      );
+    }
+  }
+
   @UseGuards(RoleGuard)
   @Roles(Role.superadmin, Role.subadmin, Role.moderator)
   @Patch('/update/:id')
