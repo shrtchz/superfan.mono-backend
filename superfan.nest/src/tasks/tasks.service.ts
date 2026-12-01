@@ -147,11 +147,22 @@ export class TaskService {
     }
 
     // ✅ Save message
+    const recipientId =
+      task.userId != null && task.assignerId != null
+        ? Number(task.userId) === Number(data.senderId)
+          ? Number(task.assignerId)
+          : Number(task.userId)
+        : null;
+    const isRecipientOnline = Boolean(
+      recipientId && this.gateway?.getUserSocket?.(recipientId),
+    );
+
     const newMessage = await prisma.taskMessage.create({
       data: {
         taskId: data.taskId,
         senderId: data.senderId,
         message: data.message,
+        ...(isRecipientOnline ? { status: 'Delivered' } : {}),
       },
     });
 
@@ -168,6 +179,7 @@ export class TaskService {
             firstName: sender.firstName,
             lastName: sender.lastName,
             username: sender.username,
+            profilePicture: sender.profilePicture ?? null,
           }
         : null,
       senderName,
@@ -244,6 +256,31 @@ export class TaskService {
       },
     });
 
+    if (requesterId != null) {
+      const unreadIds = messages
+        .filter(
+          (m) =>
+            Number(m.senderId) !== Number(requesterId) && m.status !== 'Read',
+        )
+        .map((m) => m.id);
+      if (unreadIds.length > 0) {
+        await prisma.taskMessage.updateMany?.({
+          where: { id: { in: unreadIds } },
+          data: { status: 'Read' },
+        });
+        for (const m of messages) {
+          if (unreadIds.includes(m.id)) {
+            m.status = 'Read';
+          }
+        }
+        this.gateway?.server?.to(`task-${taskId}`).emit('messageStatusUpdated', {
+          taskId,
+          messageIds: unreadIds.map(String),
+          status: 'Read',
+        });
+      }
+    }
+
     // Fetch sender details for each message
     const enrichedMessages = await Promise.all(
       messages.map(async (msg) => {
@@ -260,6 +297,7 @@ export class TaskService {
                 firstName: sender.firstName,
                 lastName: sender.lastName,
                 username: sender.username,
+                profilePicture: sender.profilePicture ?? null,
               }
             : null,
           senderName,

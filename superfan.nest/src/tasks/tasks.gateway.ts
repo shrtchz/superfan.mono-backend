@@ -69,6 +69,36 @@ export class TaskChatGateway
     );
   }
 
+  private isUserOnline(userId: number): boolean {
+    if (this.users.has(userId)) return true;
+    const roomSize =
+      this.server?.sockets?.adapter?.rooms?.get(`user-${userId}`)?.size ?? 0;
+    return roomSize > 0;
+  }
+
+  private async markMessagesReadForUser(taskId: number, readerId: number) {
+    const unread = await prisma.taskMessage.findMany({
+      where: {
+        taskId,
+        senderId: { not: readerId },
+        status: { not: 'Read' },
+      },
+      select: { id: true },
+    });
+    if (unread.length === 0) return;
+
+    const messageIds = unread.map((m) => m.id);
+    await prisma.taskMessage.updateMany({
+      where: { id: { in: messageIds } },
+      data: { status: 'Read' },
+    });
+    this.server?.to(`task-${taskId}`).emit('messageStatusUpdated', {
+      taskId,
+      messageIds: messageIds.map(String),
+      status: 'Read',
+    });
+  }
+
   // 🔌 When user connects
   async handleConnection(client: Socket) {
     const user = await authenticateSocketClient(client);
@@ -77,6 +107,42 @@ export class TaskChatGateway
       this.users.set(user.id, client.id);
       client.join(`user-${user.id}`);
       console.log(`User ${user.id} connected`);
+
+      // Mark any pending "Sent" messages addressed to this user as "Delivered"
+      try {
+        const pendingMessages = await prisma.taskMessage.findMany({
+          where: {
+            status: 'Sent',
+            senderId: { not: user.id },
+            task: {
+              OR: [{ userId: user.id }, { assignerId: user.id }],
+            },
+          },
+          select: { id: true, taskId: true },
+        });
+        if (pendingMessages.length > 0) {
+          const ids = pendingMessages.map((m) => m.id);
+          await prisma.taskMessage.updateMany({
+            where: { id: { in: ids } },
+            data: { status: 'Delivered' },
+          });
+          const byTask = new Map<number, string[]>();
+          for (const m of pendingMessages) {
+            const list = byTask.get(m.taskId) ?? [];
+            list.push(String(m.id));
+            byTask.set(m.taskId, list);
+          }
+          for (const [taskId, messageIds] of byTask.entries()) {
+            this.server?.to(`task-${taskId}`).emit('messageStatusUpdated', {
+              taskId,
+              messageIds,
+              status: 'Delivered',
+            });
+          }
+        }
+      } catch (err) {
+        console.error('[TaskChatGateway] Failed to mark messages Delivered:', err);
+      }
     }
   }
 
@@ -104,6 +170,11 @@ export class TaskChatGateway
     const room = `task-${taskId}`;
     client.join(room);
 
+    const verifiedUserId = Number(client.data?.userId);
+    if (Number.isFinite(verifiedUserId) && verifiedUserId > 0) {
+      await this.markMessagesReadForUser(taskId, verifiedUserId).catch(() => undefined);
+    }
+
     try {
       const messages = await prisma.taskMessage.findMany({
         where: { taskId },
@@ -114,7 +185,13 @@ export class TaskChatGateway
         messages.map(async (msg) => {
           const sender = await prisma.user.findUnique({
             where: { id: msg.senderId },
-            select: { id: true, firstName: true, lastName: true, username: true },
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              username: true,
+              profilePicture: true,
+            },
           });
 
           const senderName = sender
@@ -197,6 +274,23 @@ export class TaskChatGateway
     });
   }
 
+  @SubscribeMessage('markTaskMessagesRead')
+  async handleMarkRead(
+    @MessageBody() data: { taskId: number },
+    @ConnectedSocket() client: Socket,
+  ) {
+    const taskId = Number(data?.taskId);
+    const verifiedUserId = Number(client.data?.userId);
+    if (!Number.isFinite(verifiedUserId) || verifiedUserId <= 0) {
+      return { status: 'error', error: 'Unauthorized' };
+    }
+    if (!(await this.canAccessTask(client, taskId))) {
+      return { status: 'error', error: 'Forbidden' };
+    }
+    await this.markMessagesReadForUser(taskId, verifiedUserId);
+    return { status: 'ok' };
+  }
+
   // 💬 Send message
   @SubscribeMessage('sendMessage')
   async sendMessage(
@@ -217,12 +311,25 @@ export class TaskChatGateway
       return { status: 'error', error: 'Forbidden' };
     }
 
+    const task = await prisma.task.findUnique({
+      where: { id: taskId },
+      select: { title: true, userId: true, assignerId: true },
+    });
+    const recipientId = task
+      ? Number(task.userId) === senderId
+        ? Number(task.assignerId)
+        : Number(task.userId)
+      : null;
+    const initialStatus =
+      recipientId && this.isUserOnline(recipientId) ? 'Delivered' : 'Sent';
+
     // ✅ Save to DB
     const newMessage = await prisma.taskMessage.create({
       data: {
         taskId,
         senderId,
         message: data.message,
+        status: initialStatus,
       },
     });
 
@@ -233,6 +340,7 @@ export class TaskChatGateway
         firstName: true,
         lastName: true,
         username: true,
+        profilePicture: true,
       },
     });
 
@@ -251,25 +359,15 @@ export class TaskChatGateway
 
     // 🔔 Notify the other participant
     try {
-      const task = await prisma.task.findUnique({
-        where: { id: taskId },
-        select: { title: true, userId: true, assignerId: true },
-      });
-      if (task) {
-        const recipientId =
-          Number(task.userId) === senderId
-            ? Number(task.assignerId)
-            : Number(task.userId);
-        if (recipientId && recipientId !== senderId) {
-          const senderFirstName =
-            sender?.firstName?.trim() || sender?.username || 'Someone';
-          await this.notificationService?.createNotification?.(
-            recipientId,
-            `New message on "${task.title}"`,
-            `${senderFirstName}: ${data.message}`,
-            'task_message',
-          );
-        }
+      if (task && recipientId && recipientId !== senderId) {
+        const senderFirstName =
+          sender?.firstName?.trim() || sender?.username || 'Someone';
+        await this.notificationService?.createNotification?.(
+          recipientId,
+          `New message on "${task.title}"`,
+          `${senderFirstName}: ${data.message}`,
+          'task_message',
+        );
       }
     } catch (err) {
       console.error('[TaskChatGateway] Failed to create chat notification:', err);
