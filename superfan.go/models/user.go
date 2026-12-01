@@ -22,6 +22,7 @@ type User struct {
 	TestLevel          *string    `gorm:"column:testLevel" json:"testLevel"`
 	QuestionPreference *string    `gorm:"column:questionPreference" json:"questionPreference"`
 	TimePreference     *string    `gorm:"column:timePreference" json:"timePreference"`
+	SubmissionMode     *string    `gorm:"column:submissionMode" json:"submissionMode"`
 	DailyStreak        int        `gorm:"column:dailyStreak" json:"dailyStreak"`
 	LastStreakDate     *time.Time `gorm:"column:lastStreakDate" json:"lastStreakDate"`
 	KycStatus          *string    `gorm:"column:kyc_status;default:UNVERIFIED" json:"kyc_status"`

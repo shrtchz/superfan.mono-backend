@@ -308,6 +308,9 @@ func (s *QuizSessionV2Service) createNewSession(req models.CreateSessionV2Reques
 	}
 
 	submissionMode := normalizeSubmissionMode(req.SubmissionMode)
+	if strings.TrimSpace(req.SubmissionMode) == "" && user.SubmissionMode != nil {
+		submissionMode = normalizeSubmissionMode(*user.SubmissionMode)
+	}
 
 	ongoingQuiz := models.OngoingQuiz{
 		ID:                  cuid.New(),
@@ -381,6 +384,7 @@ func (s *QuizSessionV2Service) loadUser(userID int) (*models.User, error) {
 		"languagePreference",
 		"subjectPreference",
 		"testLevel",
+		"submissionMode",
 	).First(&user, userID).Error
 
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -562,6 +566,11 @@ func (s *QuizSessionV2Service) buildPreviewSession(
 		sessionTotalTime = &minutes
 	}
 
+	previewSubmissionMode := normalizeSubmissionMode(req.SubmissionMode)
+	if strings.TrimSpace(req.SubmissionMode) == "" && user.SubmissionMode != nil {
+		previewSubmissionMode = normalizeSubmissionMode(*user.SubmissionMode)
+	}
+
 	previewRecord := &models.OngoingQuiz{
 		ID:             "",
 		UserID:         req.UserID,
@@ -571,7 +580,7 @@ func (s *QuizSessionV2Service) buildPreviewSession(
 		TotalQuestions: totalQuestions,
 		TotalTime:      sessionTotalTime,
 		IsRandom:       isRandom,
-		SubmissionMode: normalizeSubmissionMode(req.SubmissionMode),
+		SubmissionMode: previewSubmissionMode,
 		Questions:      questionsJSON,
 		Answers:        json.RawMessage("[]"),
 		CurrentIndex:   0,
