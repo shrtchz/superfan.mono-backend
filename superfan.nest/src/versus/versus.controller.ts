@@ -133,6 +133,12 @@ export class VersusController {
     return this.versusService.configureJackpot(dto);
   }
 
+  @Get('admin/jackpot/eligible-count')
+  async getJackpotEligibleCount(@Req() req: any) {
+    this.ensureAdmin(req);
+    return this.versusService.getJackpotEligibleCount();
+  }
+
   @Get('jackpot/active')
   async getActiveJackpot() {
     return this.versusService.getActiveJackpot();

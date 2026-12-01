@@ -111,6 +111,7 @@ export class VersusService {
       amountToDisburse,
       unitPayPerMatch,
       alertSendDate: dto.alertSendDate,
+      ...(dto.alertExpiryDate ? { alertExpiryDate: dto.alertExpiryDate } : {}),
       maxWinners: participantsTarget,
       actualPayout,
       remainder,
@@ -129,6 +130,26 @@ export class VersusService {
       success: true,
       data: config,
       message: 'Versus Jackpot configured successfully',
+    };
+  }
+
+  /**
+   * Count platform users eligible for Jackpot (100% 7-day streak).
+   */
+  async getJackpotEligibleCount() {
+    const eligibleCount = await this.prisma.user.count({
+      where: {
+        roleName: 'client',
+        active: true,
+        isBanned: false,
+        dailyStreak: { gte: 7 },
+      },
+    });
+
+    return {
+      success: true,
+      eligibleCount,
+      criteria: 'dailyStreak >= 7',
     };
   }
 
