@@ -18,6 +18,10 @@ export class ConfigureJackpotDto {
   alertSendDate: string;
 
   @IsOptional()
+  @IsString()
+  alertExpiryDate?: string;
+
+  @IsOptional()
   @IsNumber()
   actualPayout?: number;
 
