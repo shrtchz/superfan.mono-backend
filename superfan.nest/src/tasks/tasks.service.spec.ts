@@ -256,6 +256,7 @@ describe('TaskService', () => {
         firstName: 'Super',
         lastName: 'Admin',
         username: 'superadmin1',
+        profilePicture: null,
       });
       expect(gateway.server?.to).toHaveBeenCalledWith('task-10');
     });
