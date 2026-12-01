@@ -14,7 +14,7 @@ import {
   Req,
   UseGuards
 } from '@nestjs/common';
-import { IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsOptional, IsNumber, Min } from 'class-validator';
+import { IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsNotEmpty, IsOptional, IsNumber, IsString, Min } from 'class-validator';
 import { Public, Roles } from '../common/decorators';
 import { Role } from '../common/enums/role.enum';
 import { ApiRoutes } from '../common/enums/routes.enum';
@@ -53,6 +53,12 @@ class UpdatePointsConversionRateDto {
   @IsOptional()
   @IsIn(['quiz', 'ads'])
   category?: 'quiz' | 'ads';
+}
+
+class DeclineInviteDto {
+  @IsString()
+  @IsNotEmpty()
+  token: string;
 }
 
 @Controller(ApiRoutes.ADMIN)
@@ -185,6 +191,13 @@ export class AdminController {
     @Query('token') token: string,
   ) {
     return this.adminService.getSubAdminInviteByToken(token);
+  }
+
+  @Public()
+  @Post('/decline-invite')
+  @HttpCode(HttpStatus.OK)
+  async declineInvite(@Body() body: DeclineInviteDto) {
+    return this.adminService.declineSubAdminInvite(body.token);
   }
 
   @Get('/stats')

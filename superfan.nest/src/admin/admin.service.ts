@@ -87,6 +87,15 @@ export class AdminService {
     return this.pointsConversionUtil.setConversionRate(rate, category);
   }
 
+  private getAdminFrontendUrl(): string {
+    return (
+      this.configService.get<string>('ADMIN_FRONTEND_URL') ||
+      (process.env.NODE_ENV === 'development'
+        ? 'http://localhost:9090'
+        : 'https://sa1.superfan.ng')
+    ).replace(/\/+$/, '');
+  }
+
   /**
    * POST /api/v1/admin/invite-admin
    *
@@ -109,6 +118,16 @@ export class AdminService {
       const existingUser = await prisma.user.findUnique({ where: { email } });
       if (existingUser) {
         throw new ForbiddenException('A user with this email already exists');
+      }
+
+      // ── Guard: avoid duplicate active pending invites for the same email ──
+      const existingInvite = await prisma.subAdminInvite.findFirst({
+        where: { email, expiresAt: { gt: new Date() } },
+      });
+      if (existingInvite) {
+        throw new BadRequestException(
+          'An active invitation already exists for this email',
+        );
       }
 
       // ── Guard: restricted access must specify at least one feature ────────
@@ -165,12 +184,7 @@ export class AdminService {
       });
 
       // ── Send invitation email ─────────────────────────────────────────────
-      const adminFrontendUrl = (
-        this.configService.get<string>('ADMIN_FRONTEND_URL') ||
-        (process.env.NODE_ENV === 'development'
-          ? 'http://localhost:9090'
-          : 'https://sa1.superfan.ng')
-      ).replace(/\/+$/, '');
+      const adminFrontendUrl = this.getAdminFrontendUrl();
       const inviteLink = `${adminFrontendUrl}/admin-invitation?token=${token}`;
 
       const emailRoleLabel =
@@ -268,7 +282,7 @@ export class AdminService {
         },
       });
 
-      const inviteLink = `${this.configService.get<string>('ADMIN_FRONTEND_URL')}/admin-invitation?token=${newToken}`;
+      const inviteLink = `${this.getAdminFrontendUrl()}/admin-invitation?token=${newToken}`;
 
       const emailRoleLabel =
         adminType === 'superadmin' ? 'Owner / Super Admin' : 'Admin';
@@ -403,6 +417,33 @@ export class AdminService {
     }
   }
 
+  async declineSubAdminInvite(token: string): Promise<any> {
+    try {
+      const cleanToken = token?.trim();
+      if (!cleanToken) {
+        throw new BadRequestException('Token is required');
+      }
+
+      const invite = await prisma.subAdminInvite.findFirst({
+        where: { token: cleanToken },
+      });
+
+      if (!invite) {
+        throw new NotFoundException('Invalid invitation token');
+      }
+
+      await prisma.subAdminInvite.delete({
+        where: { id: invite.id },
+      });
+
+      return {
+        message: 'Invitation declined successfully',
+      };
+    } catch (error) {
+      throw failureResponse(error);
+    }
+  }
+
   async acceptInvitedSubAdmin(dto: SubAdminDto): Promise<any> {
     try {
       const plainPassword = dto.password;
@@ -431,6 +472,15 @@ export class AdminService {
         throw new ForbiddenException('Invitation token has expired');
       }
 
+      // Bind signup email to the invited email
+      if (
+        dto.email &&
+        dto.email.trim().toLowerCase() !== check_token.email.trim().toLowerCase()
+      ) {
+        throw new ForbiddenException('Email does not match invitation');
+      }
+      const inviteEmail = check_token.email;
+
       // Use the adminType stored on the invite, falling back to dto.roleName
       const effectiveRoleName = check_token.adminType || dto.roleName || 'subadmin';
 
@@ -449,7 +499,7 @@ export class AdminService {
       let clerkUserId: string | null = null;
       try {
         const clerkUser = await this.clerkService.getClient().users.createUser({
-          emailAddress: [dto.email],
+          emailAddress: [inviteEmail],
           password: plainPassword,
           username: dto.username,
           firstName: dto.firstName,
@@ -483,7 +533,7 @@ export class AdminService {
         // failing the signup.
         let existing: any = null;
         try {
-          existing = await this.clerkService.findByEmail(dto.email);
+          existing = await this.clerkService.findByEmail(inviteEmail);
         } catch {
           // ignore lookup failures
         }
@@ -499,7 +549,7 @@ export class AdminService {
       // create local user linked to the Clerk account
       const user = await prisma.user.create({
         data: {
-          email: dto.email,
+          email: inviteEmail,
           firstName: dto.firstName,
           lastName: dto.lastName,
           username: dto.username,
@@ -528,12 +578,18 @@ export class AdminService {
           },
         });
 
-        // Transfer permissions from invite to the new subAdmin record
+        // Transfer permissions from invite to the new subAdmin record and detach inviteId
+        // so deleting the consumed invite does not cascade-delete the permissions.
         await prisma.subAdminPermission.updateMany({
           where: { inviteId: check_token.id },
-          data: { subAdminId: subAdmin.id },
+          data: { subAdminId: subAdmin.id, inviteId: null },
         });
       }
+
+      // Remove the consumed invite so it no longer appears in pending invites
+      await prisma.subAdminInvite.delete({
+        where: { id: check_token.id },
+      });
 
       await this.taskService.subadminRegistered({
         id: user.id,
