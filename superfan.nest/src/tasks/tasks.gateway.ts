@@ -53,13 +53,16 @@ export class TaskChatGateway
   private async canAccessTask(client: Socket, taskId: number): Promise<boolean> {
     const userId = Number(client.data?.userId);
     if (!Number.isFinite(userId) || userId <= 0) return false;
-    if (this.isAdmin(client)) return true;
+    if (!Number.isFinite(taskId) || taskId <= 0) return false;
 
     const task = await prisma.task.findUnique({
       where: { id: taskId },
-      select: { userId: true },
+      select: { userId: true, assignerId: true },
     });
-    return Boolean(task && task.userId === userId);
+    return Boolean(
+      task &&
+        (Number(task.userId) === userId || Number(task.assignerId) === userId),
+    );
   }
 
   // 🔌 When user connects
@@ -144,7 +147,7 @@ export class TaskChatGateway
 
   // ✍️ User starts typing
   @SubscribeMessage('startTyping')
-  handleStartTyping(
+  async handleStartTyping(
     @MessageBody()
     data: {
       taskId: number;
@@ -154,8 +157,10 @@ export class TaskChatGateway
   ) {
     const verifiedUserId = Number(client.data?.userId);
     if (!Number.isFinite(verifiedUserId) || verifiedUserId <= 0) return;
+    const taskId = Number(data.taskId);
+    if (!(await this.canAccessTask(client, taskId))) return;
 
-    const room = `task-${data.taskId}`;
+    const room = `task-${taskId}`;
 
     // Emit to everyone in the room except sender
     client.to(room).emit('userTyping', {
@@ -166,7 +171,7 @@ export class TaskChatGateway
 
   // 🛑 User stops typing
   @SubscribeMessage('stopTyping')
-  handleStopTyping(
+  async handleStopTyping(
     @MessageBody()
     data: {
       taskId: number;
@@ -176,8 +181,10 @@ export class TaskChatGateway
   ) {
     const verifiedUserId = Number(client.data?.userId);
     if (!Number.isFinite(verifiedUserId) || verifiedUserId <= 0) return;
+    const taskId = Number(data.taskId);
+    if (!(await this.canAccessTask(client, taskId))) return;
 
-    const room = `task-${data.taskId}`;
+    const room = `task-${taskId}`;
 
     client.to(room).emit('userTyping', {
       userId: verifiedUserId,
@@ -259,6 +266,10 @@ export class TaskChatGateway
       return { status: 'error', error: 'Unauthorized: authentication required' };
     }
 
+    if (!(await this.canAccessTask(client, taskId))) {
+      return { status: 'error', error: 'Forbidden' };
+    }
+
     if (Number.isFinite(messageId) && messageId > 0 && data.message) {
       try {
         const existing = await prisma.taskMessage.findUnique({
@@ -268,7 +279,7 @@ export class TaskChatGateway
         if (!existing) {
           return { status: 'error', error: 'Message not found' };
         }
-        if (existing.senderId !== verifiedUserId && !this.isAdmin(client)) {
+        if (existing.senderId !== verifiedUserId) {
           return { status: 'error', error: 'Forbidden' };
         }
         await prisma.taskMessage.update({
@@ -307,13 +318,17 @@ export class TaskChatGateway
       return { status: 'error', error: 'Unauthorized: authentication required' };
     }
 
+    if (!(await this.canAccessTask(client, taskId))) {
+      return { status: 'error', error: 'Forbidden' };
+    }
+
     if (Number.isFinite(messageId) && messageId > 0) {
       try {
         const existing = await prisma.taskMessage.findUnique({
           where: { id: messageId },
           select: { senderId: true },
         });
-        if (existing && existing.senderId !== verifiedUserId && !this.isAdmin(client)) {
+        if (existing && existing.senderId !== verifiedUserId) {
           return { status: 'error', error: 'Forbidden' };
         }
         await prisma.taskMessage.delete({

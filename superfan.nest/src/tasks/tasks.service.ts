@@ -118,7 +118,16 @@ export class TaskService {
     });
 
     if (!task) {
-      throw new Error('Task not found');
+      throw new NotFoundException('Task not found');
+    }
+
+    if (
+      task.userId != null &&
+      task.assignerId != null &&
+      Number(task.userId) !== Number(data.senderId) &&
+      Number(task.assignerId) !== Number(data.senderId)
+    ) {
+      throw new ForbiddenException('You are not a participant in this task chat');
     }
 
     // ✅ Save message
@@ -171,7 +180,23 @@ export class TaskService {
   //   return messages;
   // }
 
-  async fetchMessages(taskId: number) {
+  async fetchMessages(taskId: number, requesterId?: number) {
+    if (requesterId != null) {
+      const task = await prisma.task.findUnique({
+        where: { id: taskId },
+        select: { id: true, userId: true, assignerId: true },
+      });
+      if (!task) {
+        throw new NotFoundException('Task not found');
+      }
+      if (
+        Number(task.userId) !== Number(requesterId) &&
+        Number(task.assignerId) !== Number(requesterId)
+      ) {
+        throw new ForbiddenException('You are not a participant in this task chat');
+      }
+    }
+
     const messages = await prisma.taskMessage.findMany({
       where: {
         taskId: taskId,
@@ -241,9 +266,23 @@ export class TaskService {
   }
 
   // 🗑 Delete Message
-  async deleteMessage(messageId: string) {
+  async deleteMessage(messageId: string, requesterId?: number) {
+    const id = Number(messageId);
+    if (requesterId != null) {
+      const existing = await prisma.taskMessage.findUnique({
+        where: { id },
+        select: { id: true, senderId: true },
+      });
+      if (!existing) {
+        throw new NotFoundException('Message not found');
+      }
+      if (Number(existing.senderId) !== Number(requesterId)) {
+        throw new ForbiddenException('You cannot delete this message');
+      }
+    }
+
     const existingTask = await prisma.taskMessage.delete({
-      where: { id: Number(messageId) },
+      where: { id },
     });
 
     // 🔥 Emit real-time delete
@@ -258,9 +297,28 @@ export class TaskService {
     };
   }
 
-  async updateTask(id: string, dto: TaskDto) {
+  private async assertTaskParticipant(taskId: number, requesterId?: number) {
+    if (requesterId == null) return;
+    const task = await prisma.task.findUnique({
+      where: { id: taskId },
+      select: { id: true, userId: true, assignerId: true },
+    });
+    if (!task) {
+      throw new NotFoundException('Task not found');
+    }
+    if (
+      Number(task.userId) !== Number(requesterId) &&
+      Number(task.assignerId) !== Number(requesterId)
+    ) {
+      throw new ForbiddenException('You are not a participant in this task');
+    }
+  }
+
+  async updateTask(id: string, dto: TaskDto, requesterId?: number) {
+    const taskId = Number(id);
+    await this.assertTaskParticipant(taskId, requesterId);
     return prisma.task.update({
-      where: { id: Number(id) },
+      where: { id: taskId },
       data: {
         title: dto.title,
         description: dto.description,
@@ -270,11 +328,20 @@ export class TaskService {
     });
   }
 
-  async findAllTasks() {
-    return prisma.task.findMany();
+  async findAllTasks(requesterId?: number) {
+    if (requesterId != null) {
+      return prisma.task.findMany({
+        where: {
+          OR: [{ assignerId: requesterId }, { userId: requesterId }],
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+    }
+    return prisma.task.findMany({ orderBy: { createdAt: 'desc' } });
   }
 
-  async deleteTasks(id: number) {
+  async deleteTasks(id: number, requesterId?: number) {
+    await this.assertTaskParticipant(id, requesterId);
     const deleted_task = await prisma.task.delete({
       where: { id },
     });
@@ -297,11 +364,16 @@ export class TaskService {
     return tasks;
   }
 
-  async getAllPendingTaskCount() {
+  async getAllPendingTaskCount(requesterId?: number) {
     const count = await prisma.task.count({
       where: {
         status: 'PENDING',
         isDeleted: false,
+        ...(requesterId != null
+          ? {
+              OR: [{ assignerId: requesterId }, { userId: requesterId }],
+            }
+          : {}),
       },
     });
 
@@ -516,7 +588,14 @@ export class TaskService {
     return prisma.activityMonitor.deleteMany({});
   }
 
-  async deleteAllTasks() {
+  async deleteAllTasks(requesterId?: number) {
+    if (requesterId != null) {
+      return prisma.task.deleteMany({
+        where: {
+          OR: [{ assignerId: requesterId }, { userId: requesterId }],
+        },
+      });
+    }
     return prisma.task.deleteMany({});
   }
 
