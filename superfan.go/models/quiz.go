@@ -71,6 +71,7 @@ type LiveQuiz struct {
 	CreatedByName              string                 `json:"createdByName,omitempty" bson:"createdByName,omitempty"`
 	CreatedByUsername          string                 `json:"createdByUsername,omitempty" bson:"createdByUsername,omitempty"`
 	CreatedByAvatar            string                 `json:"createdByAvatar,omitempty" bson:"createdByAvatar,omitempty"`
+	CreatedAt                  time.Time              `json:"createdAt,omitempty" bson:"createdAt,omitempty"`
 	QuizScheduleDate           time.Time              `json:"quizScheduleDate" bson:"quizScheduleDate"`
 	QuizFinishDate             time.Time              `json:"quizFinishDate" bson:"quizFinishDate"`
 	ImageLink                  []string               `json:"imageLink,omitempty" bson:"imageLink,omitempty"`

@@ -147,6 +147,7 @@ export class StreamGateway
       createdByUsername:
         this.toValidString(source.createdByUsername) || undefined,
       createdByAvatar: this.toValidString(source.createdByAvatar) || undefined,
+      createdAt: this.toValidString(source.createdAt) || undefined,
     };
   }
 
