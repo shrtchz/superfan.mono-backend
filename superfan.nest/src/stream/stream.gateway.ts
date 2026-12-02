@@ -364,6 +364,20 @@ export class StreamGateway
   }) {
     const action = event?.action ?? 'updated';
     await this.emitLiveQuizUpdate(action);
+    try {
+      const { created, deletedIds, streamId } =
+        await this.streamingService.syncLiveQuizComments();
+      for (const comment of created) {
+        this.broadcastChat('newComment', comment, streamId);
+      }
+      for (const commentId of deletedIds) {
+        this.broadcastChat('commentDeleted', { commentId }, streamId);
+      }
+    } catch (error) {
+      this.logger.warn(
+        `[LiveQuiz] Failed to sync live quiz comments on change: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   private startLiveQuizTicker() {

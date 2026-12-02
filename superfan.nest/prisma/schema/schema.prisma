@@ -982,6 +982,7 @@ model StreamComment {
   isWinner  Boolean  @default(false)
   isPinned  Boolean  @default(false)
   winAmount Float?
+  liveQuizId String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -999,6 +1000,7 @@ model StreamComment {
   @@index([parentId, createdAt])
   @@index([rootId, createdAt])
   @@index([replyToUserId])
+  @@index([liveQuizId])
 }
 
 model CommentLike {
