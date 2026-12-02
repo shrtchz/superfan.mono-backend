@@ -123,6 +123,7 @@ export class AnalyticsService {
           roleName: 'client',
           active: true,
           isBanned: false,
+          isDeleted: false,
         },
       });
 
@@ -130,8 +131,7 @@ export class AnalyticsService {
       const newClientsToday = await prisma.user.count({
         where: {
           roleName: 'client',
-          active: true,
-          isBanned: false,
+          isDeleted: false,
           createdAt: {
             gte: startOfToday,
           },

@@ -86,9 +86,15 @@ export class PermissionGuard implements CanActivate {
       );
     }
 
-    const hasPermission = requiredPermissions.every((perm) =>
-      userPermissions.includes(perm),
-    );
+    const PERMISSION_ALIASES: Record<string, string[]> = {
+      manage_admins: ['manage_admins', 'admins'],
+      admins: ['admins', 'manage_admins'],
+    };
+
+    const hasPermission = requiredPermissions.every((perm) => {
+      const accepted = PERMISSION_ALIASES[perm] ?? [perm];
+      return accepted.some((candidate) => userPermissions.includes(candidate));
+    });
 
     if (!hasPermission) {
       throw new ForbiddenException(
