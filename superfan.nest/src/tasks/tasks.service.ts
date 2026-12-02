@@ -100,7 +100,11 @@ export class TaskService {
 
     // 🔥 Emit task assignment to all open sessions of the assignee
     if (this.gateway?.server) {
-      this.gateway.server.to(`user-${dto.userId}`).emit('taskAssigned', create_task);
+      this.gateway.server.to(`user-${dto.userId}`).emit('taskAssigned', {
+        ...create_task,
+        unreadMessageCount: 1,
+        hasUnreadMessages: true,
+      });
       const socketId = this.gateway.getUserSocket?.(dto.userId);
       if (socketId) {
         this.gateway.server.to(socketId).emit('taskAssigned', create_task);
@@ -190,6 +194,14 @@ export class TaskService {
       this.gateway.server
         .to(`task-${data.taskId}`)
         .emit('newMessage', enrichedMessage);
+      if (recipientId && recipientId !== Number(data.senderId)) {
+        this.gateway.server
+          .to(`user-${recipientId}`)
+          .emit('taskUnreadUpdated', {
+            taskId: data.taskId,
+            hasUnreadMessages: true,
+          });
+      }
     }
 
     // 🔔 Notify the other participant
@@ -420,16 +432,70 @@ export class TaskService {
     return updated;
   }
 
-  async findAllTasks(requesterId?: number) {
-    if (requesterId != null) {
-      return prisma.task.findMany({
-        where: {
-          OR: [{ assignerId: requesterId }, { userId: requesterId }],
-        },
-        orderBy: { createdAt: 'desc' },
-      });
+  private async attachUnreadCounts<T extends { id: number }>(
+    tasks: T[],
+    viewerId?: number,
+  ): Promise<Array<T & { unreadMessageCount: number; hasUnreadMessages: boolean }>> {
+    if (!tasks.length || !viewerId) {
+      return tasks.map((t) => ({
+        ...t,
+        unreadMessageCount: 0,
+        hasUnreadMessages: false,
+      }));
     }
-    return prisma.task.findMany({ orderBy: { createdAt: 'desc' } });
+
+    const taskIds = tasks.map((t) => t.id);
+    const unreadMap = new Map<number, number>();
+
+    if (typeof (prisma.taskMessage as any).groupBy === 'function') {
+      const counts = await prisma.taskMessage.groupBy({
+        by: ['taskId'],
+        where: {
+          taskId: { in: taskIds },
+          senderId: { not: viewerId },
+          status: { not: 'Read' },
+        },
+        _count: { _all: true },
+      });
+      for (const row of counts) {
+        unreadMap.set(row.taskId, row._count?._all ?? 0);
+      }
+    } else if (typeof prisma.taskMessage.findMany === 'function') {
+      const unreadMessages = await prisma.taskMessage.findMany({
+        where: {
+          taskId: { in: taskIds },
+          senderId: { not: viewerId },
+          status: { not: 'Read' },
+        },
+        select: { taskId: true },
+      });
+      for (const msg of unreadMessages) {
+        unreadMap.set(msg.taskId, (unreadMap.get(msg.taskId) ?? 0) + 1);
+      }
+    }
+
+    return tasks.map((t) => {
+      const unreadMessageCount = unreadMap.get(t.id) ?? 0;
+      return {
+        ...t,
+        unreadMessageCount,
+        hasUnreadMessages: unreadMessageCount > 0,
+      };
+    });
+  }
+
+  async findAllTasks(requesterId?: number) {
+    const tasks =
+      requesterId != null
+        ? await prisma.task.findMany({
+            where: {
+              OR: [{ assignerId: requesterId }, { userId: requesterId }],
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+        : await prisma.task.findMany({ orderBy: { createdAt: 'desc' } });
+
+    return this.attachUnreadCounts(tasks, requesterId);
   }
 
   async deleteTasks(id: number, requesterId?: number) {
@@ -462,7 +528,7 @@ export class TaskService {
       orderBy: { createdAt: 'desc' },
     });
 
-    return tasks;
+    return this.attachUnreadCounts(tasks, userId);
   }
 
   async getAllPendingTaskCount(requesterId?: number) {

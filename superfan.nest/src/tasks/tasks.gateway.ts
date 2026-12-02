@@ -97,6 +97,11 @@ export class TaskChatGateway
       messageIds: messageIds.map(String),
       status: 'Read',
     });
+    this.server?.to(`user-${readerId}`).emit('taskUnreadUpdated', {
+      taskId,
+      hasUnreadMessages: false,
+      unreadMessageCount: 0,
+    });
   }
 
   // 🔌 When user connects
@@ -356,6 +361,12 @@ export class TaskChatGateway
 
     // 📡 Emit to room
     this.server.to(`task-${taskId}`).emit('newMessage', enrichedMessage);
+    if (recipientId && recipientId !== senderId) {
+      this.server.to(`user-${recipientId}`).emit('taskUnreadUpdated', {
+        taskId,
+        hasUnreadMessages: true,
+      });
+    }
 
     // 🔔 Notify the other participant
     try {
