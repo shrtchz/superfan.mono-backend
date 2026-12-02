@@ -1008,9 +1008,16 @@ export class AdminService {
     try {
       const user = await prisma.user.findUnique({
         where: { id: adminId },
+        include: { admin: true },
       });
       if (!user) {
         throw new NotFoundException('Admin user not found');
+      }
+      if (
+        String(user.roleName || '').toLowerCase() === 'superadmin' ||
+        user.admin
+      ) {
+        throw new ForbiddenException('Cannot remove the platform Owner');
       }
 
       // 1. Delete from Clerk if present

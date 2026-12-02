@@ -35,7 +35,7 @@ export class PermissionController {
   }
 
   @Post('assign')
-  @Permissions('manage_roles')
+  @Permissions('manage_admins')
   async assignPermissions(
     @Body()
     dto: AssignPermissionsToSubAdminDto,
@@ -44,7 +44,7 @@ export class PermissionController {
   }
 
   @Post('remove')
-  @Permissions('manage_roles')
+  @Permissions('manage_admins')
   async removePermissions(
     @Body()
     dto: RemovePermissionsToSubAdminDto,
