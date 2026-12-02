@@ -196,6 +196,7 @@ func init() {
 	quizc := quizdb.Collection("quiz")
 	quizcategory := quizdb.Collection("quiz_category")
 	liveQuizc := quizdb.Collection("livequiz")
+	services.BackfillLiveQuizCreator(liveQuizc)
 	quizSubmissionc := quizdb.Collection("quiz_submissions")
 
 	// Wire QuizService

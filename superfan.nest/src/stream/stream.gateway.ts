@@ -13,6 +13,7 @@ import {
 import { Server, Socket } from 'socket.io';
 import { authenticateSocketClient } from '../common/utils/ws-auth.util';
 import { QuizService } from '../quiz/quiz.service';
+import { prisma } from '../prisma/prisma';
 import { StreamingService } from './stream.service';
 
 const SOCKET_CORS_ORIGINS = [
@@ -136,6 +137,16 @@ export class StreamGateway
       recipients: Number(source.recipients ?? 0) || 0,
       unitPrize: Number(source.unitPrize ?? 0) || 0,
       showAnswer: Boolean(source.showAnswer),
+      postQuizToComment: Boolean(
+        source.postQuizToComment ?? source.postToComments,
+      ),
+      createdByUserId: Number.isFinite(Number(source.createdByUserId))
+        ? Number(source.createdByUserId)
+        : undefined,
+      createdByName: this.toValidString(source.createdByName) || undefined,
+      createdByUsername:
+        this.toValidString(source.createdByUsername) || undefined,
+      createdByAvatar: this.toValidString(source.createdByAvatar) || undefined,
     };
   }
 
@@ -287,6 +298,29 @@ export class StreamGateway
         ? quizzes[0] ?? singleQuiz ?? null
         : this.pickCurrentLiveQuiz(quizzes);
       const displayQuiz = this.toDisplayLiveQuiz(current);
+      if (displayQuiz && !displayQuiz.createdByUsername) {
+        const odofin = await prisma.user.findFirst({
+          where: { username: { equals: 'odofin', mode: 'insensitive' } },
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            username: true,
+            profilePicture: true,
+          },
+        });
+        if (odofin) {
+          displayQuiz.createdByUserId = displayQuiz.createdByUserId ?? odofin.id;
+          displayQuiz.createdByName =
+            displayQuiz.createdByName ||
+            [odofin.firstName, odofin.lastName].filter(Boolean).join(' ').trim() ||
+            odofin.username ||
+            undefined;
+          displayQuiz.createdByUsername = odofin.username || undefined;
+          displayQuiz.createdByAvatar =
+            displayQuiz.createdByAvatar || odofin.profilePicture || undefined;
+        }
+      }
       this.logger.log(
         `[LiveQuiz] fetched=${quizzes.length} selectedId=${displayQuiz?.id ?? 'none'} question=${displayQuiz?.question ?? 'none'}`,
       );

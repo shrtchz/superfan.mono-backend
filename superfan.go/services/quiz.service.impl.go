@@ -1881,6 +1881,67 @@ func (u *QuizServiceImpl) UpdateLiveQuiz(quiz *models.LiveQuiz) error {
 	return nil
 }
 
+func BackfillLiveQuizCreator(liveQuizCollection *mongo.Collection) {
+	if liveQuizCollection == nil || utils.DB == nil {
+		return
+	}
+	type odofinRow struct {
+		ID             int     `gorm:"column:id"`
+		Username       string  `gorm:"column:username"`
+		FirstName      *string `gorm:"column:firstName"`
+		LastName       *string `gorm:"column:lastName"`
+		ProfilePicture *string `gorm:"column:profilePicture"`
+	}
+	var row odofinRow
+	err := utils.DB.Raw(
+		`SELECT id, username, "firstName", "lastName", "profilePicture" FROM "User" WHERE LOWER(username) = 'odofin' LIMIT 1`,
+	).Scan(&row).Error
+	if err != nil || row.ID == 0 {
+		return
+	}
+	var nameParts []string
+	if row.FirstName != nil && strings.TrimSpace(*row.FirstName) != "" {
+		nameParts = append(nameParts, strings.TrimSpace(*row.FirstName))
+	}
+	if row.LastName != nil && strings.TrimSpace(*row.LastName) != "" {
+		nameParts = append(nameParts, strings.TrimSpace(*row.LastName))
+	}
+	fullName := strings.Join(nameParts, " ")
+	if fullName == "" {
+		fullName = row.Username
+	}
+	avatar := ""
+	if row.ProfilePicture != nil {
+		avatar = strings.TrimSpace(*row.ProfilePicture)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	filter := bson.M{
+		"$or": []bson.M{
+			{"createdByUsername": bson.M{"$exists": false}},
+			{"createdByUsername": ""},
+		},
+	}
+	update := bson.M{
+		"$set": bson.M{
+			"createdByUserId":   row.ID,
+			"createdByName":     fullName,
+			"createdByUsername": row.Username,
+			"createdByAvatar":   avatar,
+		},
+	}
+	res, err := liveQuizCollection.UpdateMany(ctx, filter, update)
+	if err != nil {
+		log.Printf("[QuizService] BackfillLiveQuizCreator failed: %v", err)
+		return
+	}
+	if res.ModifiedCount > 0 {
+		log.Printf("[QuizService] Backfilled %d previous live quiz(zes) with odofin (%d) creator details", res.ModifiedCount, row.ID)
+	}
+}
+
 func notifyNestLiveQuizChanged(action string, id string) {
 	nestBaseURL := strings.TrimRight(utils.GetEnvWithKey("NEST_BASE_URL"), "/")
 	if nestBaseURL == "" {
