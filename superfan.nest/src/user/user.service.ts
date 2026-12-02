@@ -664,7 +664,23 @@ export class UserService {
   ): Promise<any> {
     const user = await prisma.user.findUnique({
       where: { email: currentEmail },
+      include: { admin: true, subAdmin: true },
     });
+
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    const role = String(user.roleName || '').toLowerCase();
+    if (
+      user.admin ||
+      user.subAdmin ||
+      role === 'admin' ||
+      role === 'superadmin' ||
+      role === 'subadmin'
+    ) {
+      throw new ForbiddenException('Admin accounts do not require email verification');
+    }
 
     if (user.active) {
       throw new ForbiddenException('User already verified');

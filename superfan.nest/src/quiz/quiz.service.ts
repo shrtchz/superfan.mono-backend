@@ -2236,11 +2236,6 @@ async hasSubmittedLiveQuizForStream(
           new Date(a.submittedAt).getTime() - new Date(b.submittedAt).getTime(),
       );
 
-      // Only skip empty responses for ended quizzes; active live quizzes always show admin + question
-      if (!hasActiveQuiz && responses.length === 0) {
-        continue;
-      }
-
       const createdById = Number(quiz?.createdByUserId);
       const adminUser =
         Number.isFinite(createdById) && createdById > 0

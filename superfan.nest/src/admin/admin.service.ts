@@ -513,6 +513,10 @@ export class AdminService {
           lastName: dto.lastName || '',
           skipPasswordChecks: true,
           skipPasswordRequirement: false,
+          publicMetadata: {
+            welcomeEmailSent: true,
+            isAdmin: true,
+          },
           // NOTE: phoneNumber is intentionally NOT passed here. Clerk does not
           // support Nigerian (+234) phone numbers, which throws
           // unsupported_country_code. The phone is stored only in the local DB;
@@ -546,6 +550,29 @@ export class AdminService {
         }
         if (existing?.id) {
           clerkUserId = existing.id;
+          const matchingEmail = (existing.emailAddresses || []).find(
+            (e: any) =>
+              String(e.emailAddress || '').toLowerCase() ===
+              inviteEmail.toLowerCase(),
+          );
+          if (matchingEmail?.id) {
+            await this.clerkService
+              .getClient()
+              .emailAddresses.updateEmailAddress(matchingEmail.id, {
+                verified: true,
+              })
+              .catch(() => undefined);
+          }
+          await this.clerkService
+            .getClient()
+            .users.updateUser(existing.id, {
+              publicMetadata: {
+                ...(existing.publicMetadata || {}),
+                welcomeEmailSent: true,
+                isAdmin: true,
+              },
+            })
+            .catch(() => undefined);
         } else {
           const firstClerkError = clerkError?.errors?.[0];
           const clerkDetail =

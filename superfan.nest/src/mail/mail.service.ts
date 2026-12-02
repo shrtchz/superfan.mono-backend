@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import * as handlebars from 'handlebars';
 import * as path from 'path';
 import { failureResponse } from '../common/interceptors/response.interceptor';
+import { prisma } from '../prisma/prisma';
 import { resolveTemplatesDir } from './mail.utils';
 
 @Injectable()
@@ -85,6 +86,39 @@ export class MailService implements OnModuleInit {
   async verifyEmail(email: string, code: string, firstName: string): Promise<any> {
     this.logger.log(`[MailService] verifyEmail called for: ${email}, code: ${code}, firstName: ${firstName}`);
     try {
+      const normalizedEmail = String(email || '').trim().toLowerCase();
+      if (normalizedEmail) {
+        try {
+          const [adminUser, pendingInvite] = await Promise.all([
+            prisma.user.findFirst({
+              where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
+              select: {
+                roleName: true,
+                admin: { select: { id: true } },
+                subAdmin: { select: { id: true } },
+              },
+            }),
+            prisma.subAdminInvite.findFirst({
+              where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
+              select: { id: true },
+            }),
+          ]);
+          const role = String(adminUser?.roleName || '').toLowerCase();
+          if (
+            pendingInvite ||
+            adminUser?.admin ||
+            adminUser?.subAdmin ||
+            role === 'admin' ||
+            role === 'superadmin' ||
+            role === 'subadmin'
+          ) {
+            this.logger.log(`[MailService] Skipping verification email for admin/invited admin: ${email}`);
+            return { skipped: true, reason: 'admin_no_verification_email' };
+          }
+        } catch {
+          // If DB lookup is unavailable (e.g. unit test), continue normally
+        }
+      }
       const frontendUrl =
         this.configService.get<string>('FRONTEND_URL') ||
         process.env.FRONTEND_URL ||

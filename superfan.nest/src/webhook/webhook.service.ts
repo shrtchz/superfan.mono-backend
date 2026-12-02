@@ -1154,6 +1154,44 @@ if (bankTransfer) {
       }
 
       const publicMetadata = userData.public_metadata || {};
+      if (publicMetadata.isAdmin || publicMetadata.skipVerificationEmail) {
+        this.logger.log(`[Clerk Webhook] Skipping welcome/verification flow for admin clerkUserId="${clerkUserId}"`);
+        return { received: true, handled: false, reason: 'admin_account' };
+      }
+
+      if (toEmail) {
+        try {
+          const [dbAdmin, pendingInvite] = await Promise.all([
+            prisma.user.findFirst({
+              where: { email: { equals: toEmail, mode: 'insensitive' } },
+              select: {
+                roleName: true,
+                admin: { select: { id: true } },
+                subAdmin: { select: { id: true } },
+              },
+            }),
+            prisma.subAdminInvite.findFirst({
+              where: { email: { equals: toEmail, mode: 'insensitive' } },
+              select: { id: true },
+            }),
+          ]);
+          const role = String(dbAdmin?.roleName || '').toLowerCase();
+          if (
+            pendingInvite ||
+            dbAdmin?.admin ||
+            dbAdmin?.subAdmin ||
+            role === 'admin' ||
+            role === 'superadmin' ||
+            role === 'subadmin'
+          ) {
+            this.logger.log(`[Clerk Webhook] Skipping welcome email for admin email="${toEmail}"`);
+            return { received: true, handled: false, reason: 'admin_account' };
+          }
+        } catch {
+          // ignore lookup error
+        }
+      }
+
       if (publicMetadata.welcomeEmailSent) {
         this.logger.log(`[Clerk Webhook] Welcome email already sent for clerkUserId="${clerkUserId}"`);
         return { received: true, handled: false, reason: 'already_sent' };
