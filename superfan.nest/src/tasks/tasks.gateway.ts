@@ -362,11 +362,22 @@ export class TaskChatGateway
       if (task && recipientId && recipientId !== senderId) {
         const senderFirstName =
           sender?.firstName?.trim() || sender?.username || 'Someone';
+        const taskTitle = String(task.title || '').trim().toUpperCase();
+        const rawPreview = String(data.message || '').trim().replace(/\s+/g, ' ');
+        const preview =
+          rawPreview.length > 80
+            ? `${rawPreview.slice(0, 80).trimEnd()}…`
+            : rawPreview;
+        const priority = String((task as { priority?: string }).priority || '').toLowerCase();
+        const notifType =
+          priority === 'high' || priority === 'medium' || priority === 'low'
+            ? `task_message:${priority}`
+            : 'task_message';
         await this.notificationService?.createNotification?.(
           recipientId,
-          `New message on "${task.title}"`,
-          `${senderFirstName}: ${data.message}`,
-          'task_message',
+          `${senderFirstName} replied on task "${taskTitle}"`,
+          preview,
+          notifType,
         );
       }
     } catch (err) {

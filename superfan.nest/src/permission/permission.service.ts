@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -36,9 +37,16 @@ export class PermissionService {
       throw new NotFoundException('SubAdmin not found');
     }
 
-    // 🚫 Prevent assigning to Admin
-    if (subAdmin.role?.name?.toLowerCase() === 'admin') {
-      throw new BadRequestException('Admin already has all permissions');
+    // 🚫 Prevent editing Owner / Admin
+    const targetUser = await prisma.user.findUnique({
+      where: { id: subAdminId },
+      select: { roleName: true },
+    });
+    const targetRole = String(
+      subAdmin.role?.name ?? targetUser?.roleName ?? '',
+    ).toLowerCase();
+    if (targetRole === 'superadmin' || targetRole === 'admin') {
+      throw new ForbiddenException('The platform Owner cannot be edited');
     }
 
     // ✅ Validate permissions
@@ -98,9 +106,16 @@ export class PermissionService {
       throw new NotFoundException('SubAdmin not found');
     }
 
-    // 🚫 Prevent removing from Admin
-    if (subAdmin.role?.name?.toLowerCase() === 'admin') {
-      throw new BadRequestException('Admin permissions cannot be modified');
+    // 🚫 Prevent removing from Owner / Admin
+    const targetUser = await prisma.user.findUnique({
+      where: { id: subAdminId },
+      select: { roleName: true },
+    });
+    const targetRole = String(
+      subAdmin.role?.name ?? targetUser?.roleName ?? '',
+    ).toLowerCase();
+    if (targetRole === 'superadmin' || targetRole === 'admin') {
+      throw new ForbiddenException('The platform Owner cannot be edited');
     }
 
     // 🗑 Remove only specified permissions

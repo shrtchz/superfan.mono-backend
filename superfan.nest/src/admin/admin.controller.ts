@@ -17,9 +17,11 @@ import {
 import { IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsNotEmpty, IsOptional, IsNumber, IsString, Min } from 'class-validator';
 import { Public, Roles } from '../common/decorators';
 import { Role } from '../common/enums/role.enum';
+import { Permissions } from '../common/decorators/permission.decorator';
 import { ApiRoutes } from '../common/enums/routes.enum';
 import { JwtGuard } from '../common/guards';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { RoleGuard } from '../common/guards/roles.guard';
 import { SubAdminDto } from '../user/dto/auth.dto';
 import { VersusService } from '../versus/versus.service';
 import { AdminService } from './admin.service';
@@ -62,7 +64,7 @@ class DeclineInviteDto {
 }
 
 @Controller(ApiRoutes.ADMIN)
-@UseGuards(JwtGuard, PermissionGuard)
+@UseGuards(JwtGuard, RoleGuard, PermissionGuard)
 @Roles(Role.superadmin, Role.subadmin)
 export class AdminController {
   constructor(
@@ -102,14 +104,16 @@ export class AdminController {
    *   - "full"       → Full Admin Access (all features, with optional allowManageAdmins)
    *   - "restricted" → Restricted Admin Access (permissionIds list required)
    */
-  @Roles(Role.superadmin)
+  @Permissions('manage_admins')
   @Post('/invite-admin')
   @HttpCode(HttpStatus.OK)
   async inviteAdmin(
     @Body() body: InviteAdminDto,
     @Req() req: any,
   ): Promise<{ message: string; data?: { id: number } }> {
-    this.ensureOwner(req.user);
+    if (body.accessLevel === 'owner' && req.user?.roleName !== 'superadmin') {
+      throw new ForbiddenException('Only the platform owner can invite an Owner / Super Admin');
+    }
     return this.adminService.inviteAdmin(
       body.email,
       req.user.id,
@@ -124,6 +128,7 @@ export class AdminController {
    * POST /api/v1/admin/subadmin-invite  (legacy alias)
    * Kept for backwards compatibility with older frontend builds.
    */
+  @Permissions('manage_admins')
   @Post('/subadmin-invite')
   @HttpCode(HttpStatus.OK)
   async inviteSubAdmin(
@@ -131,6 +136,12 @@ export class AdminController {
     body: { email: string; permissionIds?: number[]; adminType: string },
     @Req() req: any,
   ): Promise<{ message: string }> {
+    if (
+      String(body.adminType || '').toLowerCase() === 'superadmin' &&
+      req.user?.roleName !== 'superadmin'
+    ) {
+      throw new ForbiddenException('Only the platform owner can invite an Owner / Super Admin');
+    }
     return this.adminService.inviteSubAdmin(
       body.email,
       req.user.id,
@@ -140,6 +151,7 @@ export class AdminController {
     );
   }
 
+  @Permissions('manage_admins')
   @Post('/resend-subadmin-invite')
   @HttpCode(HttpStatus.OK)
   async resendSubAdminInvite(
@@ -155,13 +167,13 @@ export class AdminController {
     return this.adminService.acceptInvitedSubAdmin(dto);
   }
 
-  @Roles(Role.superadmin)
+  @Permissions('manage_admins')
   @Delete('/delete/:adminId')
-  async deleteAdmin(@Param('adminId') adminId: number, @Req() req: any) {
-    this.ensureOwner(req.user);
+  async deleteAdmin(@Param('adminId') adminId: number) {
     return this.adminService.deleteAdmin(adminId);
   }
 
+  @Permissions('manage_admins')
   @Get('/invites')
   async fetchSubAdminInvite() {
     return this.adminService.fetchSubAdminInvites();
@@ -171,6 +183,7 @@ export class AdminController {
    * DELETE /api/v1/admin/cancel-invite/:inviteId
    * Cancel (revoke) a pending invite. Also aliased at /revoke-invite/:inviteId.
    */
+  @Permissions('manage_admins')
   @Delete('/cancel-invite/:inviteId')
   async cancelInvite(
     @Param('inviteId', ParseIntPipe) inviteId: number,
@@ -178,6 +191,7 @@ export class AdminController {
     return this.adminService.deleteSubAdminInvite(inviteId);
   }
 
+  @Permissions('manage_admins')
   @Delete('/revoke-invite/:inviteId')
   async deleteSubAdminInvite(
     @Param('inviteId', ParseIntPipe) inviteId: number,
@@ -200,23 +214,27 @@ export class AdminController {
     return this.adminService.declineSubAdminInvite(body.token);
   }
 
+  @Roles(Role.superadmin)
   @Get('/stats')
   async getAdminStat() {
     return this.adminService.getAdminStats();
   }
 
+  @Roles(Role.superadmin)
   @Get('/dashboard/admin-count')
   @HttpCode(HttpStatus.OK)
   async getAdminCount() {
     return this.adminService.getAdminCount();
   }
 
+  @Roles(Role.superadmin)
   @Get('/dashboard/client-count')
   @HttpCode(HttpStatus.OK)
   async getClientCount() {
     return this.adminService.getClientCount();
   }
 
+  @Roles(Role.superadmin)
   @Get('/dashboard/invite-count')
   @HttpCode(HttpStatus.OK)
   async getInviteCount() {
@@ -240,6 +258,7 @@ export class AdminController {
     return this.adminService.updatePointsConversionRate(body.rate, body.category || 'quiz');
   }
 
+  @Roles(Role.superadmin)
   @Get('/dashboard/pending-invites-count')
   @HttpCode(HttpStatus.OK)
   async getPendingInvitesCount() {
@@ -250,6 +269,7 @@ export class AdminController {
    * GET /api/v1/admin/list-admins
    * Lists all admins with optional status filter (active/inactive) and live status counts.
    */
+  @Permissions('manage_admins')
   @Get('/list-admins')
   @HttpCode(HttpStatus.OK)
   async listAdmins(
@@ -264,6 +284,7 @@ export class AdminController {
     });
   }
 
+  @Permissions('manage_admins')
   @Get('/subadmins')
   @HttpCode(HttpStatus.OK)
   async getSubadmins(
@@ -329,15 +350,15 @@ export class AdminController {
     return this.adminService.getAdminsbyRole(roleName);
   }
 
+  @Permissions('manage_admins')
   @Get(':id/permissions')
   getSubAdminPermissions(@Param('id') id: number) {
     return this.adminService.getSubAdminWithPermissions(Number(id));
   }
 
-  @Roles(Role.superadmin)
+  @Permissions('manage_admins')
   @Post('/demote/:adminId')
-  async demoteAdmin(@Param('adminId') adminId: number, @Req() req: any) {
-    this.ensureOwner(req.user);
+  async demoteAdmin(@Param('adminId') adminId: number) {
     return this.adminService.demoteSubAdminToClient(adminId);
   }
 }
