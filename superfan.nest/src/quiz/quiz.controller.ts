@@ -20,7 +20,7 @@ import {
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Roles } from '../common/decorators';
+import { Public, Roles } from '../common/decorators';
 import { ApiRoutes } from '../common/enums/routes.enum';
 import { Role } from '../common/enums/role.enum';
 import { JwtGuard } from '../common/guards';
@@ -83,6 +83,25 @@ export class QuizController {
     } catch (error) {
       throw failureResponse(error.message || 'Failed to create quiz');
     }
+  }
+
+  @Public()
+  @Post('live-quiz/notify-changed')
+  @HttpCode(HttpStatus.OK)
+  notifyLiveQuizChanged(
+    @Body() body: { action?: 'created' | 'updated' | 'deleted'; id?: string },
+  ) {
+    const action =
+      body?.action === 'created' ||
+      body?.action === 'updated' ||
+      body?.action === 'deleted'
+        ? body.action
+        : 'updated';
+    this.eventEmitter.emit('liveQuiz.changed', {
+      action,
+      id: body?.id ? String(body.id) : undefined,
+    });
+    return { success: true };
   }
 
   @UseGuards(RoleGuard)

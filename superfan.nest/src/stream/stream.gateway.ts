@@ -272,7 +272,20 @@ export class StreamGateway
         ? await this.quizService.getLiveQuiz(quizId)
         : await this.quizService.getAllLiveQuiz();
       const quizzes = this.extractLiveQuizArray(response);
-      const current = quizId ? quizzes[0] ?? null : this.pickCurrentLiveQuiz(quizzes);
+      const singleQuiz =
+        !quizzes.length &&
+        response &&
+        typeof response === 'object' &&
+        !Array.isArray(response)
+          ? (((response as Record<string, unknown>).data &&
+            typeof (response as Record<string, unknown>).data === 'object' &&
+            !Array.isArray((response as Record<string, unknown>).data)
+              ? (response as Record<string, unknown>).data
+              : response) as Record<string, unknown>)
+          : null;
+      const current = quizId
+        ? quizzes[0] ?? singleQuiz ?? null
+        : this.pickCurrentLiveQuiz(quizzes);
       const displayQuiz = this.toDisplayLiveQuiz(current);
       this.logger.log(
         `[LiveQuiz] fetched=${quizzes.length} selectedId=${displayQuiz?.id ?? 'none'} question=${displayQuiz?.question ?? 'none'}`,
@@ -315,7 +328,7 @@ export class StreamGateway
     id?: string;
   }) {
     const action = event?.action ?? 'updated';
-    await this.emitLiveQuizUpdate(action, undefined, event?.id);
+    await this.emitLiveQuizUpdate(action);
   }
 
   private startLiveQuizTicker() {
