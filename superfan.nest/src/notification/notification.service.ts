@@ -1060,14 +1060,51 @@ export class NotificationService {
   }
 
   async markAsRead(notificationId: number) {
-    return prisma.notification.update({
+    const updated = await prisma.notification.update({
       where: { id: notificationId },
       data: { read: true },
     });
+
+    const readTaskIds: number[] = [];
+    const notifType = String(updated.type || '');
+    if (notifType.startsWith('task_message') || notifType === 'task_assigned') {
+      const titleMatch =
+        String(updated.title || '').match(/task\s+"([^"]+)"/i) ||
+        String(updated.message || '').match(/task:\s*"([^"]+)"/i) ||
+        String(updated.message || '').match(/"([^"]+)"/);
+      const taskTitle = titleMatch?.[1]?.trim();
+      const matchingTasks = await prisma.task.findMany({
+        where: {
+          isDeleted: false,
+          OR: [{ userId: updated.userId }, { assignerId: updated.userId }],
+          ...(taskTitle
+            ? { title: { equals: taskTitle, mode: 'insensitive' } }
+            : {}),
+        },
+        select: { id: true },
+      });
+      if (matchingTasks.length > 0) {
+        const taskIds = matchingTasks.map((t) => t.id);
+        readTaskIds.push(...taskIds);
+        await prisma.taskMessage.updateMany({
+          where: {
+            taskId: { in: taskIds },
+            senderId: { not: updated.userId },
+            status: { not: 'Read' },
+          },
+          data: { status: 'Read' },
+        });
+      }
+    }
+
+    return {
+      ...updated,
+      readTaskIds,
+    };
   }
 
   async markAllAsRead(userId: number) {
-    return prisma.notification.updateMany({
+    const result = await prisma.notification.updateMany({
       where: {
         userId,
         read: false,
@@ -1076,6 +1113,19 @@ export class NotificationService {
         read: true,
       },
     });
+
+    await prisma.taskMessage.updateMany({
+      where: {
+        senderId: { not: userId },
+        status: { not: 'Read' },
+        task: {
+          OR: [{ userId }, { assignerId: userId }],
+        },
+      },
+      data: { status: 'Read' },
+    });
+
+    return result;
   }
 
   deleteNotificationsByUserId(userId: number) {
