@@ -107,7 +107,11 @@ export class TaskService {
       });
       const socketId = this.gateway.getUserSocket?.(dto.userId);
       if (socketId) {
-        this.gateway.server.to(socketId).emit('taskAssigned', create_task);
+        this.gateway.server.to(socketId).emit('taskAssigned', {
+          ...create_task,
+          unreadMessageCount: 1,
+          hasUnreadMessages: true,
+        });
       }
     }
 
@@ -301,6 +305,13 @@ export class TaskService {
           messageIds: unreadIds.map(String),
           status: 'Read',
         });
+        this.gateway?.server
+          ?.to(`user-${requesterId}`)
+          .emit('taskUnreadUpdated', {
+            taskId,
+            hasUnreadMessages: false,
+            unreadMessageCount: 0,
+          });
       }
     }
 

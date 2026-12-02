@@ -1066,8 +1066,12 @@ export class NotificationService {
     });
 
     const readTaskIds: number[] = [];
-    if (String(updated.type || '').startsWith('task_message')) {
-      const titleMatch = String(updated.title || '').match(/task\s+"([^"]+)"/i);
+    const notifType = String(updated.type || '');
+    if (notifType.startsWith('task_message') || notifType === 'task_assigned') {
+      const titleMatch =
+        String(updated.title || '').match(/task\s+"([^"]+)"/i) ||
+        String(updated.message || '').match(/task:\s*"([^"]+)"/i) ||
+        String(updated.message || '').match(/"([^"]+)"/);
       const taskTitle = titleMatch?.[1]?.trim();
       const matchingTasks = await prisma.task.findMany({
         where: {
