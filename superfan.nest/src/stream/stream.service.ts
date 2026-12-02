@@ -136,6 +136,8 @@ export class StreamingService {
       likesCount: comment.likesCount ?? 0,
       reportsCount: comment.reportsCount ?? 0,
       isDeleted: Boolean(comment.isDeleted),
+      liveQuizId: comment.liveQuizId ?? null,
+      ...(comment.liveQuizMeta ? { liveQuizMeta: comment.liveQuizMeta } : {}),
       createdAt,
       updatedAt,
       parentCommentId:
@@ -2227,6 +2229,386 @@ const stream = await prisma.stream.findUnique({
     }
   }
 
+  private isQuizActiveNow(quiz: any, nowMs = Date.now()): boolean {
+    const startMs = quiz?.quizScheduleDate
+      ? new Date(quiz.quizScheduleDate).getTime()
+      : NaN;
+    const finishMs = quiz?.quizFinishDate
+      ? new Date(quiz.quizFinishDate).getTime()
+      : NaN;
+    if (Number.isFinite(startMs) && Number.isFinite(finishMs)) {
+      return nowMs >= startMs && nowMs < finishMs;
+    }
+    if (Number.isFinite(finishMs)) {
+      return (
+        nowMs < finishMs &&
+        String(quiz?.status ?? '').toLowerCase() === 'live'
+      );
+    }
+    return String(quiz?.status ?? '').toLowerCase() === 'live';
+  }
+
+  private buildLiveQuizMeta(quiz: any, nowMs = Date.now()) {
+    const quizId = String(quiz?.id ?? quiz?._id ?? '').trim();
+    const options = Array.isArray(quiz?.options) ? quiz.options : [];
+    const isTypedAnswer = Boolean(quiz?.isTypedAnswer);
+    const isLive = this.isQuizActiveNow(quiz, nowMs);
+    const finishMs = quiz?.quizFinishDate
+      ? new Date(quiz.quizFinishDate).getTime()
+      : NaN;
+    const isEnded = Number.isFinite(finishMs) && nowMs >= finishMs;
+    const showAnswer = !isLive && isEnded && Boolean(quiz?.showAnswer);
+    const rawCorrect = String(
+      isTypedAnswer
+        ? quiz?.typedAnswer || quiz?.answer || ''
+        : quiz?.answer || '',
+    ).trim();
+
+    let correctAnswer: string | undefined;
+    if (showAnswer && rawCorrect) {
+      if (isTypedAnswer || !options.length) {
+        correctAnswer = rawCorrect;
+      } else {
+        const idx = options.findIndex(
+          (opt: unknown) =>
+            String(opt ?? '').trim().toLowerCase() === rawCorrect.toLowerCase(),
+        );
+        correctAnswer =
+          idx >= 0 ? `${String.fromCharCode(65 + idx)}. ${rawCorrect}` : rawCorrect;
+      }
+    }
+
+    return {
+      quizId,
+      question: String(quiz?.question ?? '').trim(),
+      isLive,
+      showAnswer,
+      ...(correctAnswer ? { correctAnswer } : {}),
+      quizScheduleDate: quiz?.quizScheduleDate,
+      quizFinishDate: quiz?.quizFinishDate,
+      createdAt: quiz?.createdAt || quiz?.quizScheduleDate,
+    };
+  }
+
+  private async fetchLiveQuizListSafe(): Promise<any[]> {
+    try {
+      const rawAll = await this.quizService.getAllLiveQuiz();
+      return Array.isArray(rawAll)
+        ? rawAll
+        : Array.isArray(rawAll?.data)
+          ? rawAll.data
+          : Array.isArray(rawAll?.quizzes)
+            ? rawAll.quizzes
+            : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async syncLiveQuizComments(targetStreamId?: number): Promise<{
+    created: any[];
+    deletedIds: number[];
+    streamId?: number;
+  }> {
+    const quizList = await this.fetchLiveQuizListSafe();
+    if (!quizList.length) {
+      return { created: [], deletedIds: [] };
+    }
+
+    const stream = targetStreamId
+      ? await prisma.stream.findUnique({
+          where: { id: targetStreamId },
+          select: { id: true },
+        })
+      : (await prisma.stream.findFirst({
+          where: { status: 'live' },
+          orderBy: { id: 'desc' },
+          select: { id: true },
+        })) ??
+        (await prisma.stream.findFirst({
+          orderBy: { id: 'desc' },
+          select: { id: true },
+        }));
+
+    if (!stream) {
+      return { created: [], deletedIds: [] };
+    }
+
+    const streamId = stream.id;
+    const nowMs = Date.now();
+
+    const fallbackAdmin =
+      (await prisma.user.findFirst({
+        where: { username: { equals: 'odofin', mode: 'insensitive' } },
+        select: { id: true },
+      })) ??
+      (await prisma.user.findFirst({
+        where: { roleName: { in: ['superadmin', 'subadmin'] } },
+        orderBy: { id: 'asc' },
+        select: { id: true },
+      }));
+
+    if (!fallbackAdmin) {
+      return { created: [], deletedIds: [], streamId };
+    }
+
+    const existingQuizComments = await prisma.streamComment.findMany({
+      where: {
+        streamId,
+        liveQuizId: { not: null },
+        parentId: null,
+      },
+    });
+    const existingByQuizId = new Map<string, (typeof existingQuizComments)[0]>();
+    for (const c of existingQuizComments) {
+      if (c.liveQuizId) {
+        existingByQuizId.set(c.liveQuizId, c);
+      }
+    }
+
+    const createdPayloads: any[] = [];
+    const deletedIds: number[] = [];
+    let mutated = false;
+    const seenQuizIds = new Set<string>();
+
+    for (const quiz of quizList) {
+      const quizId = String(quiz?.id ?? quiz?._id ?? '').trim();
+      if (!quizId) continue;
+      seenQuizIds.add(quizId);
+
+      const shouldPost =
+        quiz?.postQuizToComment !== false && quiz?.postToComments !== false;
+      const startMs = quiz?.quizScheduleDate
+        ? new Date(quiz.quizScheduleDate).getTime()
+        : NaN;
+      const finishMs = quiz?.quizFinishDate
+        ? new Date(quiz.quizFinishDate).getTime()
+        : NaN;
+      const statusLower = String(quiz?.status ?? '').toLowerCase();
+      const hasStartedOrEnded =
+        (Number.isFinite(startMs) && nowMs >= startMs) ||
+        (Number.isFinite(finishMs) && nowMs >= finishMs) ||
+        statusLower === 'live' ||
+        statusLower === 'closed';
+
+      const existing = existingByQuizId.get(quizId);
+
+      if (shouldPost && hasStartedOrEnded) {
+        const questionText = String(quiz?.question ?? '').trim();
+        if (!questionText) continue;
+        const adminUserId =
+          Number(quiz?.createdByUserId) > 0
+            ? Number(quiz.createdByUserId)
+            : fallbackAdmin.id;
+        const createdAtRaw = quiz?.createdAt || quiz?.quizScheduleDate;
+        const createdAtDate =
+          createdAtRaw && !Number.isNaN(new Date(createdAtRaw).getTime())
+            ? new Date(createdAtRaw)
+            : new Date();
+
+        if (!existing) {
+          const createdRow = await prisma.streamComment.create({
+            data: {
+              streamId,
+              userId: adminUserId,
+              message: questionText,
+              liveQuizId: quizId,
+              isDeleted: false,
+              depth: 0,
+              createdAt: createdAtDate,
+            },
+          });
+          const updatedRow = await prisma.streamComment.update({
+            where: { id: createdRow.id },
+            data: {
+              rootId: createdRow.id,
+              createdAt: createdAtDate,
+            },
+          });
+          const author = await this.getUserPublicProfile(adminUserId);
+          createdPayloads.push(
+            this.toCommentBroadcastPayload(
+              {
+                ...updatedRow,
+                liveQuizMeta: this.buildLiveQuizMeta(quiz, nowMs),
+              },
+              author,
+            ),
+          );
+          mutated = true;
+        } else if (existing.isDeleted || existing.message !== questionText) {
+          await prisma.streamComment.update({
+            where: { id: existing.id },
+            data: {
+              isDeleted: false,
+              message: questionText,
+              userId: adminUserId,
+            },
+          });
+          mutated = true;
+        }
+      } else if (existing && !existing.isDeleted) {
+        await prisma.streamComment.update({
+          where: { id: existing.id },
+          data: { isDeleted: true },
+        });
+        deletedIds.push(existing.id);
+        mutated = true;
+      }
+    }
+
+    // Soft-delete comments whose live quiz was deleted from MongoDB
+    for (const existing of existingQuizComments) {
+      if (
+        existing.liveQuizId &&
+        !seenQuizIds.has(existing.liveQuizId) &&
+        !existing.isDeleted
+      ) {
+        await prisma.streamComment.update({
+          where: { id: existing.id },
+          data: { isDeleted: true },
+        });
+        deletedIds.push(existing.id);
+        mutated = true;
+      }
+    }
+
+    // Backfill participant answers from ongoing_live_quiz into StreamComment for posted quizzes
+    const postedQuizIds = Array.from(seenQuizIds).filter((qid) => {
+      const q = quizList.find((item) => String(item?.id ?? item?._id ?? '').trim() === qid);
+      return q && q?.postQuizToComment !== false && q?.postToComments !== false;
+    });
+
+    if (postedQuizIds.length > 0) {
+      const ongoingRows = await prisma.ongoingLiveQuiz.findMany({
+        where: { quizIds: { hasSome: postedQuizIds } },
+        select: {
+          userId: true,
+          questions: true,
+          answers: true,
+          updatedAt: true,
+          createdAt: true,
+        },
+      });
+
+      const quizById = new Map<string, any>();
+      for (const q of quizList) {
+        const qid = String(q?.id ?? q?._id ?? '').trim();
+        if (qid) quizById.set(qid, q);
+      }
+
+      for (const row of ongoingRows) {
+        const uid = Number(row.userId);
+        if (!Number.isFinite(uid) || uid <= 0) continue;
+        const answers = Array.isArray(row.answers)
+          ? (row.answers as Array<Record<string, any>>)
+          : [];
+        for (const ans of answers) {
+          const qid = String(ans?.quizId ?? '').trim();
+          const selectedAnswer = String(ans?.selectedAnswer ?? '').trim();
+          if (!qid || !selectedAnswer || !postedQuizIds.includes(qid)) continue;
+
+          const quiz = quizById.get(qid);
+          const options = Array.isArray(quiz?.options) ? quiz.options : [];
+          const isTyped = Boolean(quiz?.isTypedAnswer);
+          const optionIdx =
+            !isTyped && options.length
+              ? options.findIndex(
+                  (opt: unknown) =>
+                    String(opt ?? '').trim().toLowerCase() ===
+                    selectedAnswer.toLowerCase(),
+                )
+              : -1;
+          const formattedMessage =
+            optionIdx >= 0
+              ? `${String.fromCharCode(65 + optionIdx)}. ${selectedAnswer}`
+              : selectedAnswer;
+
+          const existingAnsComment = await prisma.streamComment.findFirst({
+            where: {
+              streamId,
+              userId: uid,
+              parentId: null,
+              isDeleted: false,
+              OR: [
+                { message: { equals: formattedMessage, mode: 'insensitive' } },
+                { message: { equals: selectedAnswer, mode: 'insensitive' } },
+                { message: { endsWith: `. ${selectedAnswer}`, mode: 'insensitive' } },
+              ],
+            },
+            select: { id: true },
+          });
+          if (existingAnsComment) continue;
+
+          const submittedAtRaw = ans?.submittedAt ?? row.updatedAt ?? row.createdAt;
+          const submittedAtDate =
+            submittedAtRaw && !Number.isNaN(new Date(submittedAtRaw).getTime())
+              ? new Date(submittedAtRaw)
+              : new Date();
+
+          const createdAns = await prisma.streamComment.create({
+            data: {
+              streamId,
+              userId: uid,
+              message: formattedMessage,
+              isDeleted: false,
+              depth: 0,
+              createdAt: submittedAtDate,
+            },
+          });
+          await prisma.streamComment.update({
+            where: { id: createdAns.id },
+            data: { rootId: createdAns.id, createdAt: submittedAtDate },
+          });
+          mutated = true;
+        }
+      }
+    }
+
+    if (mutated) {
+      await this.invalidateCommentCaches(streamId);
+    }
+
+    return { created: createdPayloads, deletedIds, streamId };
+  }
+
+  private applyLiveQuizVisibilityAndMeta(
+    comments: any[],
+    quizList: any[],
+  ): any[] {
+    if (!comments.length) return comments;
+    const nowMs = Date.now();
+    const hasActiveQuiz = quizList.some((q) => this.isQuizActiveNow(q, nowMs));
+    const quizById = new Map<string, any>();
+    for (const q of quizList) {
+      const id = String(q?.id ?? q?._id ?? '').trim();
+      if (id) quizById.set(id, q);
+    }
+
+    return comments
+      .filter((comment) => {
+        if (!comment?.liveQuizId) return true;
+        const quiz = quizById.get(String(comment.liveQuizId));
+        if (!quiz) return false;
+        const shouldPost =
+          quiz?.postQuizToComment !== false && quiz?.postToComments !== false;
+        if (!shouldPost) return false;
+        if (hasActiveQuiz && !this.isQuizActiveNow(quiz, nowMs)) {
+          return false;
+        }
+        return true;
+      })
+      .map((comment) => {
+        if (!comment?.liveQuizId) return comment;
+        const quiz = quizById.get(String(comment.liveQuizId));
+        if (!quiz) return comment;
+        return {
+          ...comment,
+          liveQuizMeta: this.buildLiveQuizMeta(quiz, nowMs),
+        };
+      });
+  }
+
 async getStreamCommentsandReplies(
   streamId?: number | string,
   viewerUserId?: number | null,
@@ -2240,12 +2622,19 @@ async getStreamCommentsandReplies(
     ? `stream:${normalizedStreamId}:comments`
     : 'stream:global:comments';
 
+  await this.syncLiveQuizComments(normalizedStreamId);
+  const quizList = await this.fetchLiveQuizListSafe();
+
   try {
     const cached = await this.redis.get(cacheKey);
     if (cached) {
       const parsed = JSON.parse(cached);
       const cachedComments = Array.isArray(parsed) ? parsed : [];
-      return this.applyViewerLikeState(cachedComments, viewerUserId);
+      const withQuizState = this.applyLiveQuizVisibilityAndMeta(
+        cachedComments,
+        quizList,
+      );
+      return this.applyViewerLikeState(withQuizState, viewerUserId);
     }
   } catch (error) {
     this.logger.warn(
@@ -2260,15 +2649,25 @@ async getStreamCommentsandReplies(
       })
     : null;
 
+  const hasActiveQuiz = quizList.some((q) => this.isQuizActiveNow(q, Date.now()));
   const streamCutoff =
-    targetStream?.status === 'live' && (targetStream?.scheduledDate || targetStream?.createdAt)
+    hasActiveQuiz &&
+    targetStream?.status === 'live' &&
+    (targetStream?.scheduledDate || targetStream?.createdAt)
       ? targetStream.scheduledDate ?? targetStream.createdAt
       : undefined;
 
   const rootComments = await prisma.streamComment.findMany({
     where: {
       ...(normalizedStreamId ? { streamId: normalizedStreamId } : {}),
-      ...(streamCutoff ? { createdAt: { gte: streamCutoff } } : {}),
+      ...(streamCutoff
+        ? {
+            OR: [
+              { createdAt: { gte: streamCutoff } },
+              { liveQuizId: { not: null } },
+            ],
+          }
+        : {}),
       isDeleted: false,
       parentId: null,
     },
@@ -2386,7 +2785,8 @@ async getStreamCommentsandReplies(
     );
   }
 
-  return this.applyViewerLikeState(enriched, viewerUserId);
+  const withQuizState = this.applyLiveQuizVisibilityAndMeta(enriched, quizList);
+  return this.applyViewerLikeState(withQuizState, viewerUserId);
 }
 
 async getStreamChatStatus(streamId: number) {

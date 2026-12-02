@@ -1942,6 +1942,18 @@ func BackfillLiveQuizCreator(liveQuizCollection *mongo.Collection) {
 	if res.ModifiedCount > 0 {
 		log.Printf("[QuizService] Backfilled %d previous live quiz(zes) with odofin (%d) creator details", res.ModifiedCount, row.ID)
 	}
+
+	// Default postQuizToComment to true on legacy live quizzes where the field was not set yet
+	postRes, postErr := liveQuizCollection.UpdateMany(
+		ctx,
+		bson.M{"postQuizToComment": bson.M{"$exists": false}},
+		bson.M{"$set": bson.M{"postQuizToComment": true}},
+	)
+	if postErr != nil {
+		log.Printf("[QuizService] Backfill postQuizToComment failed: %v", postErr)
+	} else if postRes.ModifiedCount > 0 {
+		log.Printf("[QuizService] Backfilled postQuizToComment=true on %d legacy live quiz(zes)", postRes.ModifiedCount)
+	}
 }
 
 func notifyNestLiveQuizChanged(action string, id string) {
