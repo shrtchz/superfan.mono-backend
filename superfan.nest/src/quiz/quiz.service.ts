@@ -2000,36 +2000,58 @@ async hasSubmittedLiveQuizForStream(
           : [];
 
     const nowMs = Date.now();
-    const endedPostedQuizzes = quizList
-      .filter((quiz) => {
-        const shouldPost = Boolean(quiz?.postQuizToComment ?? quiz?.postToComments);
-        if (!shouldPost) return false;
-        const finishRaw = quiz?.quizFinishDate;
-        if (!finishRaw) return false;
-        const finishMs = new Date(finishRaw).getTime();
-        return Number.isFinite(finishMs) && nowMs >= finishMs;
-      })
-      .sort((a, b) => {
-        const aMs = new Date(a?.quizFinishDate ?? 0).getTime();
-        const bMs = new Date(b?.quizFinishDate ?? 0).getTime();
-        return bMs - aMs;
-      });
+    const isQuizActiveNow = (quiz: any) => {
+      const startMs = quiz?.quizScheduleDate
+        ? new Date(quiz.quizScheduleDate).getTime()
+        : NaN;
+      const finishMs = quiz?.quizFinishDate
+        ? new Date(quiz.quizFinishDate).getTime()
+        : NaN;
+      if (Number.isFinite(startMs) && Number.isFinite(finishMs)) {
+        return nowMs >= startMs && nowMs < finishMs;
+      }
+      if (Number.isFinite(finishMs)) {
+        return nowMs < finishMs && String(quiz?.status ?? '').toLowerCase() === 'live';
+      }
+      return String(quiz?.status ?? '').toLowerCase() === 'live';
+    };
 
-    if (!endedPostedQuizzes.length) {
+    const hasActiveQuiz = quizList.some(isQuizActiveNow);
+
+    const targetQuizzes = (hasActiveQuiz
+      ? quizList.filter((quiz) => {
+          const shouldPost = Boolean(quiz?.postQuizToComment ?? quiz?.postToComments);
+          return shouldPost && isQuizActiveNow(quiz);
+        })
+      : quizList.filter((quiz) => {
+          const shouldPost = Boolean(quiz?.postQuizToComment ?? quiz?.postToComments);
+          if (!shouldPost) return false;
+          const finishRaw = quiz?.quizFinishDate;
+          if (!finishRaw) return false;
+          const finishMs = new Date(finishRaw).getTime();
+          return Number.isFinite(finishMs) && nowMs >= finishMs;
+        })
+    ).sort((a, b) => {
+      const aMs = new Date(a?.quizFinishDate ?? 0).getTime();
+      const bMs = new Date(b?.quizFinishDate ?? 0).getTime();
+      return bMs - aMs;
+    });
+
+    if (!targetQuizzes.length) {
       return { success: true, data: [] };
     }
 
-    const endedQuizIds = endedPostedQuizzes
+    const targetQuizIds = targetQuizzes
       .map((q) => String(q?.id ?? q?._id ?? '').trim())
       .filter(Boolean);
 
-    if (!endedQuizIds.length) {
+    if (!targetQuizIds.length) {
       return { success: true, data: [] };
     }
 
     const ongoingRows = await prisma.ongoingLiveQuiz.findMany({
       where: {
-        quizIds: { hasSome: endedQuizIds },
+        quizIds: { hasSome: targetQuizIds },
       },
       select: {
         userId: true,
@@ -2043,7 +2065,7 @@ async hasSubmittedLiveQuizForStream(
     const participantUserIds = new Set<number>();
     const adminUserIds = new Set<number>();
 
-    for (const q of endedPostedQuizzes) {
+    for (const q of targetQuizzes) {
       const adminId = Number(q?.createdByUserId);
       if (Number.isFinite(adminId) && adminId > 0) {
         adminUserIds.add(adminId);
@@ -2080,7 +2102,7 @@ async hasSubmittedLiveQuizForStream(
       profileImage?: string;
     } | null = null;
 
-    const needsFallbackAdmin = endedPostedQuizzes.some(
+    const needsFallbackAdmin = targetQuizzes.some(
       (q) => !Number(q?.createdByUserId) && !q?.createdByName,
     );
     if (needsFallbackAdmin) {
@@ -2130,13 +2152,14 @@ async hasSubmittedLiveQuizForStream(
 
     const threads: any[] = [];
 
-    for (const quiz of endedPostedQuizzes) {
+    for (const quiz of targetQuizzes) {
       const quizId = String(quiz?.id ?? quiz?._id ?? '').trim();
       if (!quizId) continue;
 
       const options = Array.isArray(quiz?.options) ? quiz.options : [];
       const isTypedAnswer = Boolean(quiz?.isTypedAnswer);
-      const showAnswer = Boolean(quiz?.showAnswer);
+      const isLive = hasActiveQuiz;
+      const showAnswer = !isLive && Boolean(quiz?.showAnswer);
       const rawCorrect = String(
         isTypedAnswer
           ? quiz?.typedAnswer || quiz?.answer || ''
@@ -2213,8 +2236,8 @@ async hasSubmittedLiveQuizForStream(
           new Date(a.submittedAt).getTime() - new Date(b.submittedAt).getTime(),
       );
 
-      // Only show previously answered live quizzes
-      if (responses.length === 0) {
+      // Only skip empty responses for ended quizzes; active live quizzes always show admin + question
+      if (!hasActiveQuiz && responses.length === 0) {
         continue;
       }
 
@@ -2244,6 +2267,7 @@ async hasSubmittedLiveQuizForStream(
         question: String(quiz?.question ?? '').trim(),
         options,
         isTypedAnswer,
+        isLive,
         showAnswer,
         ...(showAnswer && rawCorrect
           ? {

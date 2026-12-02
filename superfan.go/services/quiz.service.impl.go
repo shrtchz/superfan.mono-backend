@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -607,9 +608,12 @@ func (u *QuizServiceImpl) CreateLiveQuiz(liveQuiz *models.LiveQuiz) error {
 	}
 
 	_, err = u.liveQuizCollection.InsertOne(u.ctx, doc)
-	if err == nil && LiveQuizFinaliserInstance != nil {
-		// Schedule the one-shot timer for when this quiz expires
-		LiveQuizFinaliserInstance.ScheduleFromCreate(doc)
+	if err == nil {
+		if LiveQuizFinaliserInstance != nil {
+			// Schedule the one-shot timer for when this quiz expires
+			LiveQuizFinaliserInstance.ScheduleFromCreate(doc)
+		}
+		notifyNestLiveQuizChanged("created", liveQuiz.IDHex)
 	}
 	return err
 }
@@ -1619,6 +1623,7 @@ func (u *QuizServiceImpl) DeleteLiveQuiz(id string) error {
 		return errors.New("live quiz not found")
 	}
 
+	notifyNestLiveQuizChanged("deleted", id)
 	return nil
 }
 
@@ -1872,7 +1877,42 @@ func (u *QuizServiceImpl) UpdateLiveQuiz(quiz *models.LiveQuiz) error {
 		return errors.New("live quiz not found")
 	}
 
+	notifyNestLiveQuizChanged("updated", quiz.ID.Hex())
 	return nil
+}
+
+func notifyNestLiveQuizChanged(action string, id string) {
+	nestBaseURL := strings.TrimRight(utils.GetEnvWithKey("NEST_BASE_URL"), "/")
+	if nestBaseURL == "" {
+		nestBaseURL = "http://localhost:3000"
+	}
+	payload := map[string]string{
+		"action": action,
+	}
+	if strings.TrimSpace(id) != "" {
+		payload["id"] = strings.TrimSpace(id)
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		log.Printf("[QuizService] Failed to marshal liveQuiz notify payload: %v", err)
+		return
+	}
+	go func() {
+		client := &http.Client{Timeout: 5 * time.Second}
+		resp, err := client.Post(
+			fmt.Sprintf("%s/api/v1/quiz/live-quiz/notify-changed", nestBaseURL),
+			"application/json",
+			bytes.NewReader(body),
+		)
+		if err != nil {
+			log.Printf("[QuizService] Failed to notify NestJS of liveQuiz.%s: %v", action, err)
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			log.Printf("[QuizService] NestJS liveQuiz notify returned status %s", resp.Status)
+		}
+	}()
 }
 
 func (u *QuizServiceImpl) CreateQuizCategory(category *models.QuizCategory) (*models.QuizCategory, error) {
