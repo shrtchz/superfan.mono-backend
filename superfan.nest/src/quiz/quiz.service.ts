@@ -2242,7 +2242,7 @@ async hasSubmittedLiveQuizForStream(
 
       const responses = Array.from(perUserResponse.values()).sort(
         (a, b) =>
-          new Date(a.submittedAt).getTime() - new Date(b.submittedAt).getTime(),
+          new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime(),
       );
 
       const createdById = Number(quiz?.createdByUserId);
@@ -2284,6 +2284,7 @@ async hasSubmittedLiveQuizForStream(
           : {}),
         quizScheduleDate: quiz?.quizScheduleDate,
         quizFinishDate: quiz?.quizFinishDate,
+        createdAt: quiz?.createdAt || quiz?.quizScheduleDate,
         admin: {
           id: adminUser?.id ?? (Number.isFinite(createdById) ? createdById : fallbackAdmin?.id),
           name: adminDisplayName,

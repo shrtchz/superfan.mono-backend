@@ -66,6 +66,16 @@ func New(quizservice services.QuizService) QuizController {
 	}
 }
 
+func formatOptionalGoTime(t time.Time, oid bson.ObjectID) string {
+	if !t.IsZero() {
+		return t.UTC().Format(time.RFC3339)
+	}
+	if !oid.IsZero() {
+		return oid.Timestamp().UTC().Format(time.RFC3339)
+	}
+	return ""
+}
+
 func buildLiveQuizResponse(liveQuiz *models.LiveQuiz) gin.H {
 	now := time.Now().UTC()
 	status := "scheduled"
@@ -96,6 +106,7 @@ func buildLiveQuizResponse(liveQuiz *models.LiveQuiz) gin.H {
 		"createdByName":              liveQuiz.CreatedByName,
 		"createdByUsername":          liveQuiz.CreatedByUsername,
 		"createdByAvatar":            liveQuiz.CreatedByAvatar,
+		"createdAt":                  formatOptionalGoTime(liveQuiz.CreatedAt, liveQuiz.ID),
 		"quizScheduleDate":           liveQuiz.QuizScheduleDate.UTC().Format(time.RFC3339),
 		"quizFinishDate":             liveQuiz.QuizFinishDate.UTC().Format(time.RFC3339),
 		"imageLink":                  liveQuiz.ImageLink,
@@ -778,6 +789,7 @@ func (q *QuizController) GetRandomLiveQuiz(c *gin.Context) {
 			"createdByName":        quizzes[i].CreatedByName,
 			"createdByUsername":    quizzes[i].CreatedByUsername,
 			"createdByAvatar":      quizzes[i].CreatedByAvatar,
+			"createdAt":            formatOptionalGoTime(quizzes[i].CreatedAt, quizzes[i].ID),
 			"quizScheduleDate":     quizzes[i].QuizScheduleDate.UTC().Format(time.RFC3339),
 			"quizFinishDate":       quizzes[i].QuizFinishDate.UTC().Format(time.RFC3339),
 			"imageLink":            quizzes[i].ImageLink,
