@@ -2103,20 +2103,29 @@ async hasSubmittedLiveQuizForStream(
     } | null = null;
 
     const needsFallbackAdmin = targetQuizzes.some(
-      (q) => !Number(q?.createdByUserId) && !q?.createdByName,
+      (q) =>
+        !Number(q?.createdByUserId) &&
+        !q?.createdByName &&
+        !q?.createdByUsername,
     );
     if (needsFallbackAdmin) {
-      const superAdminUser = await prisma.user.findFirst({
-        where: { roleName: { in: ['superadmin', 'subadmin'] } },
-        orderBy: { id: 'asc' },
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          username: true,
-          profilePicture: true,
-        },
-      });
+      const adminSelect = {
+        id: true,
+        firstName: true,
+        lastName: true,
+        username: true,
+        profilePicture: true,
+      };
+      const superAdminUser =
+        (await prisma.user.findFirst({
+          where: { username: { equals: 'odofin', mode: 'insensitive' } },
+          select: adminSelect,
+        })) ??
+        (await prisma.user.findFirst({
+          where: { roleName: { in: ['superadmin', 'subadmin'] } },
+          orderBy: { id: 'asc' },
+          select: adminSelect,
+        }));
       if (superAdminUser) {
         const fullName =
           [superAdminUser.firstName, superAdminUser.lastName]
