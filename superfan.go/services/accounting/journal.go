@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"math"
 	"strings"
 	"time"
@@ -12,21 +11,6 @@ import (
 	"gorm.io/gorm"
 	"quiz.superfan.com/apis/models"
 )
-
-// isTableMissingError detects PostgreSQL "relation does not exist" (42P01)
-// and "undefined column" (42703) errors that occur during the AutoMigrate
-// window on a live deployment.
-func isTableMissingError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "does not exist") ||
-		strings.Contains(msg, "undefined table") ||
-		strings.Contains(msg, "undefined column") ||
-		strings.Contains(msg, "42p01") ||
-		strings.Contains(msg, "42703")
-}
 
 const (
 	AccountCodeCashBank          = "1010"
@@ -358,17 +342,18 @@ func PostJournalTx(tx *gorm.DB, wTx *models.WalletTransaction, in JournalInput) 
 }
 
 type ReconciliationReport struct {
-	TotalDebits           float64 `json:"totalDebits"`
-	TotalCredits          float64 `json:"totalCredits"`
-	TrialBalanceDiff      float64 `json:"trialBalanceDiff"`
-	JournalBalanced       bool    `json:"journalBalanced"`
-	WalletCheckingTotal   float64 `json:"walletCheckingTotal"`
-	LedgerCheckingLiab    float64 `json:"ledgerCheckingLiab"`
-	CheckingDiff          float64 `json:"checkingDiff"`
-	WalletSavingsTotal    float64 `json:"walletSavingsTotal"`
-	LedgerSavingsLiab     float64 `json:"ledgerSavingsLiab"`
-	SavingsDiff           float64 `json:"savingsDiff"`
-	IsReconciled          bool    `json:"isReconciled"`
+	TotalDebits         float64   `json:"totalDebits"`
+	TotalCredits        float64   `json:"totalCredits"`
+	TrialBalanceDiff    float64   `json:"trialBalanceDiff"`
+	JournalBalanced     bool      `json:"journalBalanced"`
+	WalletCheckingTotal float64   `json:"walletCheckingTotal"`
+	LedgerCheckingLiab  float64   `json:"ledgerCheckingLiab"`
+	CheckingDiff        float64   `json:"checkingDiff"`
+	WalletSavingsTotal  float64   `json:"walletSavingsTotal"`
+	LedgerSavingsLiab   float64   `json:"ledgerSavingsLiab"`
+	SavingsDiff         float64   `json:"savingsDiff"`
+	IsReconciled        bool      `json:"isReconciled"`
+	CheckedAt           time.Time `json:"checkedAt"`
 }
 
 // ReconcileWalletsAndLedger verifies trial balance and wallet-to-ledger liability tie-out.
@@ -385,11 +370,7 @@ func ReconcileWalletsAndLedger(ctx context.Context, db *gorm.DB) (*Reconciliatio
 	if err := db.WithContext(ctx).Model(&models.LedgerJournalLine{}).
 		Select("COALESCE(SUM(debit), 0) AS total_debits, COALESCE(SUM(credit), 0) AS total_credits").
 		Scan(&tb).Error; err != nil {
-		if isTableMissingError(err) {
-			log.Printf("[LEDGER] LedgerJournalLine table not yet migrated, trial balance will be zero: %v", err)
-		} else {
-			return nil, err
-		}
+		return nil, fmt.Errorf("load ledger trial balance: %w", err)
 	}
 	report.TotalDebits = round2(tb.TotalDebits)
 	report.TotalCredits = round2(tb.TotalCredits)
@@ -414,15 +395,11 @@ func ReconcileWalletsAndLedger(ctx context.Context, db *gorm.DB) (*Reconciliatio
 	}
 	if err := db.WithContext(ctx).Model(&models.LedgerJournalLine{}).
 		Select(
-			`COALESCE(SUM(CASE WHEN "accountCode" = ? THEN credit - debit ELSE 0 END), 0) AS checking_liab, ` +
+			`COALESCE(SUM(CASE WHEN "accountCode" = ? THEN credit - debit ELSE 0 END), 0) AS checking_liab, `+
 				`COALESCE(SUM(CASE WHEN "accountCode" = ? THEN credit - debit ELSE 0 END), 0) AS savings_liab`,
 			AccountCodeCheckingLiability, AccountCodeSavingsLiability,
 		).Scan(&lSums).Error; err != nil {
-		if isTableMissingError(err) {
-			log.Printf("[LEDGER] LedgerJournalLine table not yet migrated, liability sums will be zero: %v", err)
-		} else {
-			return nil, err
-		}
+		return nil, fmt.Errorf("load ledger wallet liabilities: %w", err)
 	}
 	report.LedgerCheckingLiab = round2(lSums.CheckingLiab)
 	report.LedgerSavingsLiab = round2(lSums.SavingsLiab)
@@ -431,6 +408,7 @@ func ReconcileWalletsAndLedger(ctx context.Context, db *gorm.DB) (*Reconciliatio
 	report.IsReconciled = report.JournalBalanced &&
 		math.Round(report.CheckingDiff*100) == 0 &&
 		math.Round(report.SavingsDiff*100) == 0
+	report.CheckedAt = time.Now().UTC()
 
 	return &report, nil
 }
