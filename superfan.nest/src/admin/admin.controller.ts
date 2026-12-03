@@ -167,6 +167,13 @@ export class AdminController {
     return this.adminService.acceptInvitedSubAdmin(dto);
   }
 
+  @Public()
+  @Post('/accept-invite')
+  @HttpCode(HttpStatus.OK)
+  async acceptInvite(@Body() dto: DeclineInviteDto) {
+    return this.adminService.acceptExistingUserInvite(dto.token);
+  }
+
   @Permissions('manage_admins')
   @Delete('/delete/:adminId')
   async deleteAdmin(@Param('adminId') adminId: number) {

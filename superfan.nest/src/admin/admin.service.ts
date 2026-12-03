@@ -114,10 +114,23 @@ export class AdminService {
     permissionIds: number[],
   ): Promise<any> {
     try {
-      // ── Guard: email must not already belong to an active user ────────────
-      const existingUser = await prisma.user.findUnique({ where: { email } });
+      // ── Guard: email must not already belong to an admin ──────────────────
+      const existingUser = await prisma.user.findUnique({
+        where: { email },
+        include: { admin: true, subAdmin: true },
+      });
       if (existingUser) {
-        throw new ForbiddenException('A user with this email already exists');
+        const existingRole = String(existingUser.roleName || '')
+          .trim()
+          .toLowerCase();
+        if (
+          existingRole === 'superadmin' ||
+          existingRole === 'subadmin' ||
+          existingUser.admin ||
+          existingUser.subAdmin
+        ) {
+          throw new ForbiddenException('An admin with this email already exists');
+        }
       }
 
       // ── Guard: avoid duplicate active pending invites for the same email ──
@@ -188,11 +201,7 @@ export class AdminService {
       const inviteLink = `${adminFrontendUrl}/admin-invitation?token=${token}`;
 
       const emailRoleLabel =
-        accessLevel === 'owner'
-          ? 'Owner / Super Admin'
-          : accessLevel === 'full'
-            ? 'Full Admin'
-            : 'Restricted Admin';
+        storedAdminType === 'superadmin' ? 'Super Admin' : 'Sub Admin';
 
       await this.mail.subAdminInvitationEmail(
         email,
@@ -285,7 +294,7 @@ export class AdminService {
       const inviteLink = `${this.getAdminFrontendUrl()}/admin-invitation?token=${newToken}`;
 
       const emailRoleLabel =
-        adminType === 'superadmin' ? 'Owner / Super Admin' : 'Admin';
+        adminType === 'superadmin' ? 'Super Admin' : 'Sub Admin';
 
       await this.mail.subAdminInvitationEmail(
         email,
@@ -346,6 +355,11 @@ export class AdminService {
         accessLevel = 'Restricted Admin';
       }
 
+      const existingUser = await prisma.user.findUnique({
+        where: { email: invite.email },
+        select: { id: true },
+      });
+
       return {
         message: 'Invite fetched successfully',
         data: {
@@ -355,6 +369,7 @@ export class AdminService {
           expiresAt: invite.expiresAt,
           adminType,
           accessLevel,
+          isExistingUser: Boolean(existingUser),
           permissions: invite.subAdminPermissions.map((p) => p.permission),
           inviter: invite.invitedBy?.username || null,
         },
@@ -641,6 +656,139 @@ export class AdminService {
       return user;
     } catch (error) {
       throw error;
+    }
+  }
+
+  /**
+   * POST /api/v1/admin/accept-invite
+   * Promotes an existing non-admin user to superadmin or subadmin using an invite token.
+   */
+  async acceptExistingUserInvite(token: string): Promise<any> {
+    try {
+      const invite = await prisma.subAdminInvite.findFirst({
+        where: { token },
+      });
+
+      if (!invite) {
+        throw new ForbiddenException('Invalid invitation token');
+      }
+
+      if (invite.expiresAt < new Date()) {
+        throw new ForbiddenException('Invitation token has expired');
+      }
+
+      const existingUser = await prisma.user.findUnique({
+        where: { email: invite.email },
+        include: { admin: true, subAdmin: true },
+      });
+
+      if (!existingUser) {
+        throw new NotFoundException('No existing user found for this invitation');
+      }
+
+      const currentRole = String(existingUser.roleName || '')
+        .trim()
+        .toLowerCase();
+      if (
+        currentRole === 'superadmin' ||
+        currentRole === 'subadmin' ||
+        existingUser.admin ||
+        existingUser.subAdmin
+      ) {
+        throw new ForbiddenException('This user already has admin access');
+      }
+
+      const effectiveRoleName = invite.adminType || 'subadmin';
+
+      let userRole = await prisma.role.findFirst({
+        where: { name: effectiveRoleName },
+      });
+
+      if (!userRole) {
+        userRole = await prisma.role.create({
+          data: { name: effectiveRoleName },
+        });
+      }
+
+      let clerkId = existingUser.clerkUserId;
+      if (!clerkId) {
+        const clerkUser = await this.clerkService
+          .findByEmail(existingUser.email)
+          .catch(() => null);
+        clerkId = clerkUser?.id ?? null;
+      }
+
+      if (clerkId) {
+        const clerkUser = await this.clerkService
+          .getClient()
+          .users.getUser(clerkId)
+          .catch(() => null);
+        await this.clerkService
+          .getClient()
+          .users.updateUser(clerkId, {
+            publicMetadata: {
+              ...(clerkUser?.publicMetadata || {}),
+              isAdmin: true,
+            },
+          })
+          .catch(() => undefined);
+      }
+
+      const updatedUser = await prisma.user.update({
+        where: { id: existingUser.id },
+        data: {
+          roleName: effectiveRoleName,
+          active: true,
+          ...(clerkId && !existingUser.clerkUserId ? { clerkUserId: clerkId } : {}),
+        },
+      });
+
+      if (effectiveRoleName === 'superadmin') {
+        await prisma.admin.create({
+          data: {
+            userId: updatedUser.id,
+            roleId: userRole.id,
+          },
+        });
+      } else {
+        const subAdmin = await prisma.subAdmin.create({
+          data: {
+            userId: updatedUser.id,
+            roleId: userRole.id,
+          },
+        });
+
+        await prisma.subAdminPermission.updateMany({
+          where: { inviteId: invite.id },
+          data: { subAdminId: subAdmin.id, inviteId: null },
+        });
+      }
+
+      await prisma.subAdminInvite.delete({
+        where: { id: invite.id },
+      });
+
+      await this.taskService.subadminRegistered({
+        id: updatedUser.id,
+        name: updatedUser.username,
+        email: updatedUser.email,
+        role: updatedUser.roleName,
+      });
+
+      return {
+        message: 'Admin invitation accepted successfully',
+        data: {
+          id: updatedUser.id,
+          firstName: updatedUser.firstName,
+          lastName: updatedUser.lastName,
+          username: updatedUser.username,
+          email: updatedUser.email,
+          phone: updatedUser.phone,
+          roleName: updatedUser.roleName,
+        },
+      };
+    } catch (error) {
+      throw failureResponse(error);
     }
   }
 

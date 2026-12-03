@@ -218,6 +218,15 @@ export class MailService implements OnModuleInit {
     expiryDate: Date | string,
   ): Promise<any> {
     try {
+      const normalizedRole = String(role || '')
+        .toLowerCase()
+        .replace(/[^a-z]/g, '');
+      const emailRole =
+        normalizedRole === 'owner' ||
+        normalizedRole === 'superadmin' ||
+        normalizedRole === 'ownersuperadmin'
+          ? 'Super Admin'
+          : 'Sub Admin';
       const formattedExpiryDate =
         expiryDate instanceof Date
           ? expiryDate.toLocaleDateString('en-US', {
@@ -234,13 +243,13 @@ export class MailService implements OnModuleInit {
           this.configService.get<string>('PROD_SENDER_EMAIL') ||
           'admin@superfan.ng'
         }>`,
-        subject: `You have been invited to be a ${role}`,
+        subject: `You have been invited to be a ${emailRole}`,
         template: 'subadmin-invitation',
         context: {
           email,
           inviterName,
           inviteUrl,
-          role,
+          role: emailRole,
           expiryDays,
           expiryDate: formattedExpiryDate,
         },

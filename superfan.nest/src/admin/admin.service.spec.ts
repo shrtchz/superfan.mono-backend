@@ -167,12 +167,12 @@ describe('AdminService - inviteAdmin & access levels', () => {
         'owner@example.com',
         'odofin',
         expect.stringContaining('http://localhost:9050/admin-invitation?token='),
-        'Owner / Super Admin',
+        'Super Admin',
         7,
         expect.any(Date),
       );
 
-      expect(result.message).toContain('Owner / Super Admin');
+      expect(result.message).toContain('Super Admin');
     });
   });
 
@@ -208,6 +208,15 @@ describe('AdminService - inviteAdmin & access levels', () => {
         ]),
         skipDuplicates: true,
       });
+
+      expect(mailService.subAdminInvitationEmail).toHaveBeenCalledWith(
+        'full_admin@example.com',
+        'odofin',
+        expect.any(String),
+        'Sub Admin',
+        7,
+        expect.any(Date),
+      );
     });
 
     it('should exclude manage-admins (ID: 10) when allowManageAdmins is false', async () => {
@@ -268,6 +277,14 @@ describe('AdminService - inviteAdmin & access levels', () => {
       const passedData = (prisma.subAdminPermission.createMany as jest.Mock).mock.calls[0][0].data;
       const ids = passedData.map((d: any) => d.permissionId);
       expect(ids).toEqual([2, 3]);
+      expect(mailService.subAdminInvitationEmail).toHaveBeenCalledWith(
+        'restricted@example.com',
+        'odofin',
+        expect.any(String),
+        'Sub Admin',
+        7,
+        expect.any(Date),
+      );
     });
   });
 

@@ -331,6 +331,7 @@ model Task {
   assignerUserName  String
   userId            Int
   isDeleted         Boolean
+  isMemo            Boolean       @default(false)
   taskMessages      TaskMessage[]
 }
 

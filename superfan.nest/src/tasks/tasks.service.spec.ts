@@ -209,6 +209,122 @@ describe('TaskService', () => {
     });
   });
 
+  describe('createMemo', () => {
+    it('allows an admin to send a memo to another admin', async () => {
+      (prisma.user.findUnique as jest.Mock)
+        .mockResolvedValueOnce({
+          id: 1,
+          roleName: 'subadmin',
+          firstName: 'Sub',
+          lastName: 'Admin',
+          username: 'subadmin1',
+        })
+        .mockResolvedValueOnce({
+          id: 2,
+          roleName: 'superadmin',
+          firstName: 'Super',
+        });
+
+      const memo = {
+        id: 30,
+        title: 'Review update',
+        description: 'Please review this update.',
+        isMemo: true,
+        userId: 2,
+        assignerId: 1,
+      };
+      const dueDate = new Date(Date.now() + 9 * 86400000);
+      const assignmentDate = new Date();
+      (prisma.task.create as jest.Mock).mockResolvedValueOnce(memo);
+      (prisma.taskMessage.create as jest.Mock).mockResolvedValueOnce({
+        id: 3,
+        taskId: 30,
+        senderId: 1,
+        message: 'Please review this update.',
+      });
+
+      const result = await service.createMemo({
+        title: 'Review update',
+        description: 'Please review this update.',
+        priority: TaskPriority.HIGH,
+        status: TaskStatus.PENDING,
+        dueDate: dueDate.toISOString(),
+        assignmentDate: assignmentDate.toISOString(),
+        userId: 2,
+        assignerId: 1,
+      });
+
+      expect(result.create_task).toEqual(memo);
+      expect(prisma.task.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          title: 'Review update',
+          isMemo: true,
+          priority: TaskPriority.HIGH,
+          status: TaskStatus.PENDING,
+          dueDate,
+          assignmentDate,
+          userId: 2,
+          assignerId: 1,
+        }),
+      });
+      expect(prisma.taskMessage.create).toHaveBeenCalledWith({
+        data: {
+          taskId: 30,
+          senderId: 1,
+          message: 'Please review this update.',
+        },
+      });
+    });
+
+    it('rejects memo recipients who are not admins', async () => {
+      (prisma.user.findUnique as jest.Mock)
+        .mockResolvedValueOnce({
+          id: 1,
+          roleName: 'subadmin',
+          firstName: 'Sub',
+          username: 'subadmin1',
+        })
+        .mockResolvedValueOnce({
+          id: 2,
+          roleName: 'client',
+          firstName: 'Client',
+        });
+
+      await expect(
+        service.createMemo({
+          title: 'Update',
+          userId: 2,
+          assignerId: 1,
+        }),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.task.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects memo senders who are not subadmins', async () => {
+      (prisma.user.findUnique as jest.Mock)
+        .mockResolvedValueOnce({
+          id: 1,
+          roleName: 'superadmin',
+          firstName: 'Super',
+          username: 'superadmin1',
+        })
+        .mockResolvedValueOnce({
+          id: 2,
+          roleName: 'subadmin',
+          firstName: 'Sub',
+        });
+
+      await expect(
+        service.createMemo({
+          title: 'Update',
+          userId: 2,
+          assignerId: 1,
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prisma.task.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('deleteTasks', () => {
     it('should delete task by ID', async () => {
       (prisma.task.delete as jest.Mock).mockResolvedValueOnce({ id: 10 });

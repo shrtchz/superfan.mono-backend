@@ -23,7 +23,7 @@ import { Role } from '../common/enums/role.enum';
 import { ApiRoutes } from '../common/enums/routes.enum';
 import { JwtGuard } from '../common/guards';
 import { RoleGuard } from '../common/guards/roles.guard';
-import { CreateClientHistoryDto, CreatePayoutDto, GetClientHistoryDto, GetTasksQueryDto, TaskDto, TaskMessageDto } from './dto/task.dto';
+import { AdminMemoDto, CreateClientHistoryDto, CreatePayoutDto, GetClientHistoryDto, GetTasksQueryDto, TaskDto, TaskMessageDto } from './dto/task.dto';
 import { TaskService } from './tasks.service';
 
 @Controller(ApiRoutes.TASK)
@@ -45,11 +45,22 @@ export class TaskController {
   }
 
   @UseGuards(RoleGuard)
-  @Roles(Role.superadmin, Role.subadmin)
+  @Roles(Role.superadmin)
   @Post('/create-task')
   @HttpCode(HttpStatus.OK)
   async createTask(@Body() dto: TaskDto, @Req() req: any) {
     return this.taskService.createTask({
+      ...dto,
+      assignerId: Number(req.user.id),
+    });
+  }
+
+  @UseGuards(RoleGuard)
+  @Roles(Role.subadmin)
+  @Post('/create-memo')
+  @HttpCode(HttpStatus.OK)
+  async createMemo(@Body() dto: AdminMemoDto, @Req() req: any) {
+    return this.taskService.createMemo({
       ...dto,
       assignerId: Number(req.user.id),
     });

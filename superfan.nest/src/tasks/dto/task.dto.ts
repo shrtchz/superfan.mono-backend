@@ -43,6 +43,34 @@ export class TaskDto {
   assignerId: number; // ✅ superadmin assigning
 }
 
+export class AdminMemoDto {
+  @IsString()
+  title: string;
+
+  @IsString()
+  @IsOptional()
+  description?: string;
+
+  @IsEnum(TaskPriority)
+  @IsOptional()
+  priority?: TaskPriority;
+
+  @IsEnum(TaskStatus)
+  @IsOptional()
+  status?: TaskStatus;
+
+  @IsDateString()
+  @IsOptional()
+  dueDate?: string;
+
+  @IsDateString()
+  @IsOptional()
+  assignmentDate?: string;
+
+  @IsInt()
+  userId: number;
+}
+
 export class TaskMessageDto {
   @IsInt()
   @IsOptional()
