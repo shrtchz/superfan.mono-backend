@@ -9,6 +9,18 @@ import { failureResponse } from '../common/interceptors/response.interceptor';
 import { prisma } from '../prisma/prisma';
 import { resolveTemplatesDir } from './mail.utils';
 
+function capitalizeNameWords(value: string): string {
+  return String(value || '')
+    .trim()
+    .split(/([\s._'-]+)/u)
+    .map((part) =>
+      /^[\s._'-]+$/u.test(part)
+        ? part
+        : `${part.charAt(0).toLocaleUpperCase()}${part.slice(1)}`,
+    )
+    .join('');
+}
+
 @Injectable()
 export class MailService implements OnModuleInit {
   private readonly logger = new Logger(MailService.name);
@@ -247,7 +259,7 @@ export class MailService implements OnModuleInit {
         template: 'subadmin-invitation',
         context: {
           email,
-          inviterName,
+          inviterName: capitalizeNameWords(inviterName),
           inviteUrl,
           role: emailRole,
           expiryDays,
