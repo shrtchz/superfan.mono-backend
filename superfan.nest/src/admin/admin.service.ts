@@ -114,9 +114,11 @@ export class AdminService {
     permissionIds: number[],
   ): Promise<any> {
     try {
+      const normalizedEmail = email.trim().toLowerCase();
+
       // ── Guard: email must not already belong to an admin ──────────────────
-      const existingUser = await prisma.user.findUnique({
-        where: { email },
+      const existingUser = await prisma.user.findFirst({
+        where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
         include: { admin: true, subAdmin: true },
       });
       if (existingUser) {
@@ -135,7 +137,10 @@ export class AdminService {
 
       // ── Guard: avoid duplicate active pending invites for the same email ──
       const existingInvite = await prisma.subAdminInvite.findFirst({
-        where: { email, expiresAt: { gt: new Date() } },
+        where: {
+          email: { equals: normalizedEmail, mode: 'insensitive' },
+          expiresAt: { gt: new Date() },
+        },
       });
       if (existingInvite) {
         throw new BadRequestException(
@@ -355,8 +360,8 @@ export class AdminService {
         accessLevel = 'Restricted Admin';
       }
 
-      const existingUser = await prisma.user.findUnique({
-        where: { email: invite.email },
+      const existingUser = await prisma.user.findFirst({
+        where: { email: { equals: invite.email.trim(), mode: 'insensitive' } },
         select: { id: true },
       });
 
@@ -677,8 +682,8 @@ export class AdminService {
         throw new ForbiddenException('Invitation token has expired');
       }
 
-      const existingUser = await prisma.user.findUnique({
-        where: { email: invite.email },
+      const existingUser = await prisma.user.findFirst({
+        where: { email: { equals: invite.email.trim(), mode: 'insensitive' } },
         include: { admin: true, subAdmin: true },
       });
 
@@ -699,16 +704,6 @@ export class AdminService {
       }
 
       const effectiveRoleName = invite.adminType || 'subadmin';
-
-      let userRole = await prisma.role.findFirst({
-        where: { name: effectiveRoleName },
-      });
-
-      if (!userRole) {
-        userRole = await prisma.role.create({
-          data: { name: effectiveRoleName },
-        });
-      }
 
       let clerkId = existingUser.clerkUserId;
       if (!clerkId) {
@@ -734,38 +729,59 @@ export class AdminService {
           .catch(() => undefined);
       }
 
-      const updatedUser = await prisma.user.update({
-        where: { id: existingUser.id },
-        data: {
-          roleName: effectiveRoleName,
-          active: true,
-          ...(clerkId && !existingUser.clerkUserId ? { clerkUserId: clerkId } : {}),
-        },
-      });
+      const updatedUser = await prisma.$transaction(async (tx) => {
+        const activeInvite = await tx.subAdminInvite.findFirst({
+          where: { id: invite.id },
+        });
+        if (!activeInvite) {
+          throw new ForbiddenException('Invitation has already been used');
+        }
 
-      if (effectiveRoleName === 'superadmin') {
-        await prisma.admin.create({
+        let userRole = await tx.role.findFirst({
+          where: { name: effectiveRoleName },
+        });
+
+        if (!userRole) {
+          userRole = await tx.role.create({
+            data: { name: effectiveRoleName },
+          });
+        }
+
+        const user = await tx.user.update({
+          where: { id: existingUser.id },
           data: {
-            userId: updatedUser.id,
-            roleId: userRole.id,
+            roleName: effectiveRoleName,
+            active: true,
+            ...(clerkId && !existingUser.clerkUserId ? { clerkUserId: clerkId } : {}),
           },
         });
-      } else {
-        const subAdmin = await prisma.subAdmin.create({
-          data: {
-            userId: updatedUser.id,
-            roleId: userRole.id,
-          },
+
+        if (effectiveRoleName === 'superadmin') {
+          await tx.admin.create({
+            data: {
+              userId: user.id,
+              roleId: userRole.id,
+            },
+          });
+        } else {
+          const subAdmin = await tx.subAdmin.create({
+            data: {
+              userId: user.id,
+              roleId: userRole.id,
+            },
+          });
+
+          await tx.subAdminPermission.updateMany({
+            where: { inviteId: invite.id },
+            data: { subAdminId: subAdmin.id, inviteId: null },
+          });
+        }
+
+        await tx.subAdminInvite.delete({
+          where: { id: invite.id },
         });
 
-        await prisma.subAdminPermission.updateMany({
-          where: { inviteId: invite.id },
-          data: { subAdminId: subAdmin.id, inviteId: null },
-        });
-      }
-
-      await prisma.subAdminInvite.delete({
-        where: { id: invite.id },
+        return user;
       });
 
       await this.taskService.subadminRegistered({

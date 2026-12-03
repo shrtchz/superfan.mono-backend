@@ -40,7 +40,8 @@ export class TaskDto {
   userId: number; // ✅ receiver
 
   @IsInt()
-  assignerId: number; // ✅ superadmin assigning
+  @IsOptional()
+  assignerId?: number; // ✅ superadmin assigning (set server-side from req.user.id)
 }
 
 export class AdminMemoDto {

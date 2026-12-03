@@ -17,6 +17,7 @@ jest.mock('../prisma/prisma', () => ({
       findMany: jest.fn(),
       count: jest.fn(),
       create: jest.fn(),
+      update: jest.fn(),
     },
     permission: {
       findMany: jest.fn(),
@@ -399,6 +400,131 @@ describe('AdminService - inviteAdmin & access levels', () => {
       expect(res.data[0].active).toBe(false);
       expect(res.counts.active).toBe(5);
       expect(res.counts.inactive).toBe(3);
+    });
+  });
+
+  describe('7. Existing Non-Admin User Invite & Promotion', () => {
+    it('should allow inviting an existing non-admin user', async () => {
+      (prisma.user.findFirst as jest.Mock).mockResolvedValue({
+        id: 42,
+        email: 'fan@example.com',
+        roleName: 'user',
+        admin: null,
+        subAdmin: null,
+      });
+      (prisma.subAdminInvite.findFirst as jest.Mock).mockResolvedValue(null);
+      (prisma.permission.findMany as jest.Mock).mockResolvedValue([{ id: 1 }]);
+      (prisma.subAdminInvite.create as jest.Mock).mockResolvedValue({
+        id: 77,
+        email: 'fan@example.com',
+      });
+
+      const res = await service.inviteAdmin(
+        'fan@example.com',
+        1,
+        'owner',
+        'restricted',
+        false,
+        [1],
+      );
+
+      expect(res.data).toEqual({ id: 77 });
+      expect(mailService.subAdminInvitationEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it('should block inviting an email that already belongs to an admin', async () => {
+      (prisma.user.findFirst as jest.Mock).mockResolvedValue({
+        id: 43,
+        email: 'admin@example.com',
+        roleName: 'subadmin',
+        admin: null,
+        subAdmin: { id: 5 },
+      });
+
+      await expect(
+        service.inviteAdmin('admin@example.com', 1, 'owner', 'full', false, []),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('should promote an existing non-admin user inside a transaction on acceptExistingUserInvite', async () => {
+      const invite = {
+        id: 88,
+        email: 'fan@example.com',
+        token: 'tok_123',
+        adminType: 'subadmin',
+        expiresAt: new Date(Date.now() + 60_000),
+      };
+      (prisma.subAdminInvite.findFirst as jest.Mock).mockResolvedValue(invite);
+      (prisma.user.findFirst as jest.Mock).mockResolvedValue({
+        id: 42,
+        email: 'fan@example.com',
+        firstName: 'Short',
+        lastName: 'Chase',
+        username: 'shortchase',
+        phone: '+2348000000000',
+        roleName: 'user',
+        clerkUserId: null,
+        admin: null,
+        subAdmin: null,
+      });
+
+      const txMock = {
+        subAdminInvite: {
+          findFirst: jest.fn().mockResolvedValue(invite),
+          delete: jest.fn().mockResolvedValue(invite),
+        },
+        role: {
+          findFirst: jest.fn().mockResolvedValue({ id: 2, name: 'subadmin' }),
+          create: jest.fn(),
+        },
+        user: {
+          update: jest.fn().mockResolvedValue({
+            id: 42,
+            firstName: 'Short',
+            lastName: 'Chase',
+            username: 'shortchase',
+            email: 'fan@example.com',
+            phone: '+2348000000000',
+            roleName: 'subadmin',
+          }),
+        },
+        admin: { create: jest.fn() },
+        subAdmin: { create: jest.fn().mockResolvedValue({ id: 99 }) },
+        subAdminPermission: { updateMany: jest.fn().mockResolvedValue({ count: 2 }) },
+      };
+      (prisma.$transaction as jest.Mock).mockImplementation(async (cb) => cb(txMock));
+
+      const res = await service.acceptExistingUserInvite('tok_123');
+
+      expect(res.data.roleName).toBe('subadmin');
+      expect(txMock.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 42 },
+          data: expect.objectContaining({ roleName: 'subadmin', active: true }),
+        }),
+      );
+      expect(txMock.subAdmin.create).toHaveBeenCalledWith({
+        data: { userId: 42, roleId: 2 },
+      });
+      expect(txMock.subAdminPermission.updateMany).toHaveBeenCalledWith({
+        where: { inviteId: 88 },
+        data: { subAdminId: 99, inviteId: null },
+      });
+      expect(txMock.subAdminInvite.delete).toHaveBeenCalledWith({ where: { id: 88 } });
+    });
+
+    it('should reject acceptExistingUserInvite if the invite is expired', async () => {
+      (prisma.subAdminInvite.findFirst as jest.Mock).mockResolvedValue({
+        id: 89,
+        email: 'fan@example.com',
+        token: 'tok_expired',
+        adminType: 'subadmin',
+        expiresAt: new Date(Date.now() - 60_000),
+      });
+
+      await expect(service.acceptExistingUserInvite('tok_expired')).rejects.toThrow(
+        ForbiddenException,
+      );
     });
   });
 });

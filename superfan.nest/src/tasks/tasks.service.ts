@@ -45,7 +45,7 @@ export class TaskService {
     });
 
     if (!assigner) {
-      throw new Error('Assigner not found');
+      throw new NotFoundException('Assigner not found');
     }
 
     if (assigner.roleName !== 'superadmin') {
@@ -64,11 +64,15 @@ export class TaskService {
     // ✅ Validate receiver (user)
     const user = await prisma.user.findUnique({
       where: { id: dto.userId },
-      select: { id: true, firstName: true },
+      select: { id: true, firstName: true, roleName: true },
     });
 
     if (!user) {
-      throw new Error('User not found');
+      throw new NotFoundException('User not found');
+    }
+
+    if (!['superadmin', 'subadmin'].includes(user.roleName)) {
+      throw new BadRequestException('Tasks can only be assigned to admins');
     }
 
     let create_task = await prisma.task.create({
