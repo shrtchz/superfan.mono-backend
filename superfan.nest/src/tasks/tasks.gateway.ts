@@ -318,7 +318,13 @@ export class TaskChatGateway
 
     const task = await prisma.task.findUnique({
       where: { id: taskId },
-      select: { title: true, userId: true, assignerId: true },
+      select: {
+        title: true,
+        userId: true,
+        assignerId: true,
+        priority: true,
+        isMemo: true,
+      },
     });
     const recipientId = task
       ? Number(task.userId) === senderId
@@ -384,9 +390,10 @@ export class TaskChatGateway
           priority === 'high' || priority === 'medium' || priority === 'low'
             ? `task_message:${priority}`
             : 'task_message';
+        const subjectLabel = task.isMemo ? 'memo' : 'task';
         await this.notificationService?.createNotification?.(
           recipientId,
-          `${senderFirstName} replied on task "${taskTitle}"`,
+          `${senderFirstName} replied on ${subjectLabel} "${taskTitle}"`,
           preview,
           notifType,
         );

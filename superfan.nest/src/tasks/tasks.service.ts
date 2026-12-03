@@ -32,6 +32,16 @@ export class TaskService {
     private pointsConversionUtil: PointsConversionUtil
   ) {}
 
+  private buildTaskNotificationType(
+    base: 'task_assigned' | 'admin_memo' | 'task_message',
+    priority?: string | null,
+  ): string {
+    const normalized = String(priority || '').trim().toLowerCase();
+    return normalized === 'high' || normalized === 'medium' || normalized === 'low'
+      ? `${base}:${normalized}`
+      : base;
+  }
+
   async createTask(dto: TaskDto) {
     const assigner = await prisma.user.findUnique({
       where: { id: dto.assignerId },
@@ -127,7 +137,7 @@ export class TaskService {
         dto.userId,
         'New Task Assigned',
         `${assignerName} assigned you a task: "${create_task.title}"`,
-        'task_assigned',
+        this.buildTaskNotificationType('task_assigned', create_task.priority),
       );
     } catch (err) {
       console.error('[TaskService] Failed to create task assignment notification:', err);
@@ -239,7 +249,7 @@ export class TaskService {
         recipient.id,
         'New Admin Memo',
         `${senderName} sent you a memo: "${title}"`,
-        'admin_memo',
+        this.buildTaskNotificationType('admin_memo', create_task.priority),
       );
     } catch (err) {
       console.error('[TaskService] Failed to create admin memo notification:', err);
@@ -337,14 +347,16 @@ export class TaskService {
             rawPreview.length > 80
               ? `${rawPreview.slice(0, 80).trimEnd()}…`
               : rawPreview;
-          const priority = String((task as { priority?: string }).priority || '').toLowerCase();
-          const notifType =
-            priority === 'high' || priority === 'medium' || priority === 'low'
-              ? `task_message:${priority}`
-              : 'task_message';
+          const notifType = this.buildTaskNotificationType(
+            'task_message',
+            (task as { priority?: string }).priority,
+          );
+          const subjectLabel = (task as { isMemo?: boolean }).isMemo
+            ? 'memo'
+            : 'task';
           await this.notificationService?.createNotification?.(
             recipientId,
-            `${senderFirstName} replied on task "${taskTitle}"`,
+            `${senderFirstName} replied on ${subjectLabel} "${taskTitle}"`,
             preview,
             notifType,
           );
