@@ -137,6 +137,8 @@ export class TaskController {
     return this.taskService.updateTask(id, dto, Number(req.user.id));
   }
 
+  @UseGuards(RoleGuard)
+  @Roles(Role.superadmin, Role.subadmin)
   @Get('/recent-activities')
   @HttpCode(HttpStatus.OK)
   getRecent() {
@@ -144,14 +146,14 @@ export class TaskController {
   }
 
   @UseGuards(RoleGuard)
-  @Roles(Role.superadmin, Role.subadmin)
+  @Roles(Role.superadmin)
   @Delete('/activity/activities')
   deleteAllActivities() {
     return this.taskService.deleteAllActivities();
   }
 
   @UseGuards(RoleGuard)
-  @Roles(Role.superadmin, Role.subadmin)
+  @Roles(Role.superadmin)
   @Delete('/tasks')
   deleteAllTasks(@Req() req: any) {
     return this.taskService.deleteAllTasks(Number(req.user.id));

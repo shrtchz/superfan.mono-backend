@@ -127,6 +127,7 @@ describe('TaskService', () => {
         .mockResolvedValueOnce({
           id: 2,
           firstName: 'Assignee',
+          roleName: 'subadmin',
         });
 
       const createdTaskMock = {
@@ -182,6 +183,7 @@ describe('TaskService', () => {
         .mockResolvedValueOnce({
           id: 2,
           firstName: 'Assignee',
+          roleName: 'subadmin',
         });
 
       const todayMidnight = new Date();
@@ -206,6 +208,34 @@ describe('TaskService', () => {
           assignerLastName: '',
         }),
       });
+    });
+
+    it('should reject task creation if recipient is not an admin', async () => {
+      (prisma.user.findUnique as jest.Mock)
+        .mockResolvedValueOnce({
+          id: 1,
+          roleName: 'superadmin',
+          firstName: 'Super',
+          lastName: 'Admin',
+          username: 'superadmin1',
+        })
+        .mockResolvedValueOnce({
+          id: 2,
+          firstName: 'Client',
+          roleName: 'client',
+        });
+
+      await expect(
+        service.createTask({
+          title: 'Client Task',
+          assignmentDate: new Date(Date.now() + 86400000).toISOString(),
+          userId: 2,
+          assignerId: 1,
+          priority: TaskPriority.LOW,
+          status: TaskStatus.PENDING,
+        }),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.task.create).not.toHaveBeenCalled();
     });
   });
 
