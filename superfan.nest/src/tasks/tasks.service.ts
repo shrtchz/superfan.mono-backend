@@ -13,9 +13,9 @@ import { prisma } from '../prisma/prisma';
 import { UserService } from '../user/user.service';
 import { WalletService } from '../wallet/wallet.service';
 import { CreateActivityDto } from './dto/activity.dto';
-import { CreateClientHistoryDto, CreatePayoutDto, GetClientHistoryDto, TaskDto, TaskMessageDto } from './dto/task.dto';
+import { AdminMemoDto, CreateClientHistoryDto, CreatePayoutDto, GetClientHistoryDto, TaskDto, TaskMessageDto } from './dto/task.dto';
 import { TaskChatGateway } from './tasks.gateway';
-import { TaskStatus, ActivityType } from '../common/enums/task.enum';
+import { TaskPriority, TaskStatus, ActivityType } from '../common/enums/task.enum';
 import { CronJobService } from '../cronjobs/cronjob.service';
 import { generateFiveUniqueRandomNumbers } from '../common/utils/utils';
 import { PointsConversionUtil } from '../common/utils/points-conversion.util';
@@ -133,6 +133,115 @@ export class TaskService {
       create_task,
       initialMessage,
     };
+  }
+
+  async createMemo(dto: AdminMemoDto & { assignerId: number }) {
+    const title = dto.title?.trim();
+    if (!title) {
+      throw new BadRequestException('Memo title cannot be empty');
+    }
+
+    const [sender, recipient] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: dto.assignerId },
+        select: {
+          id: true,
+          roleName: true,
+          firstName: true,
+          lastName: true,
+          username: true,
+        },
+      }),
+      prisma.user.findUnique({
+        where: { id: dto.userId },
+        select: {
+          id: true,
+          roleName: true,
+          firstName: true,
+        },
+      }),
+    ]);
+
+    if (!sender || !recipient) {
+      throw new NotFoundException('Admin not found');
+    }
+
+    if (sender.roleName !== 'subadmin') {
+      throw new ForbiddenException('Only subadmins can send memos');
+    }
+    const adminRoles = ['superadmin', 'subadmin'];
+    if (!adminRoles.includes(recipient.roleName)) {
+      throw new BadRequestException('Memos can only be sent to admins');
+    }
+    if (sender.id === recipient.id) {
+      throw new BadRequestException('You cannot send a memo to yourself');
+    }
+
+    const description = dto.description?.trim() || undefined;
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const assignmentDate = dto.assignmentDate
+      ? new Date(dto.assignmentDate)
+      : now;
+    if (assignmentDate < todayStart) {
+      throw new BadRequestException('Assignment date cannot be in the past');
+    }
+
+    const create_task = await prisma.task.create({
+      data: {
+        title,
+        description,
+        priority: dto.priority ?? TaskPriority.LOW,
+        status: dto.status ?? TaskStatus.PENDING,
+        dueDate: dto.dueDate
+          ? new Date(dto.dueDate)
+          : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        assignmentDate,
+        userId: recipient.id,
+        assignerId: sender.id,
+        assignerFirstName: sender.firstName,
+        assignerLastName: sender.lastName || '',
+        assignerUserName: sender.username,
+        isDeleted: false,
+        isMemo: true,
+        assignTo: recipient.firstName,
+      },
+    });
+
+    const initialMessage = await prisma.taskMessage.create({
+      data: {
+        taskId: create_task.id,
+        senderId: sender.id,
+        message: description || title,
+      },
+    });
+
+    if (this.gateway?.server) {
+      const event = {
+        ...create_task,
+        unreadMessageCount: 1,
+        hasUnreadMessages: true,
+      };
+      this.gateway.server.to(`user-${recipient.id}`).emit('taskAssigned', event);
+      const socketId = this.gateway.getUserSocket?.(recipient.id);
+      if (socketId) {
+        this.gateway.server.to(socketId).emit('taskAssigned', event);
+      }
+    }
+
+    try {
+      const senderName = sender.firstName?.trim() || sender.username || 'Admin';
+      await this.notificationService?.createNotification?.(
+        recipient.id,
+        'New Admin Memo',
+        `${senderName} sent you a memo: "${title}"`,
+        'admin_memo',
+      );
+    } catch (err) {
+      console.error('[TaskService] Failed to create admin memo notification:', err);
+    }
+
+    return { create_task, initialMessage };
   }
 
   async sendMessage(data: TaskMessageDto) {

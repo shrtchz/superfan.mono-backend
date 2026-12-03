@@ -685,7 +685,8 @@ export class AutoSeedService implements OnApplicationBootstrap {
         "assignerLastName" TEXT NOT NULL,
         "assignerUserName" TEXT NOT NULL,
         "userId" INTEGER NOT NULL,
-        "isDeleted" BOOLEAN NOT NULL
+        "isDeleted" BOOLEAN NOT NULL,
+        "isMemo" BOOLEAN NOT NULL DEFAULT false
       )`,
 
       `CREATE TABLE IF NOT EXISTS "TaskMessage" (
