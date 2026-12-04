@@ -2,7 +2,6 @@ package services
 
 import (
 	"context"
-	"encoding/json"
 	"log"
 	"net/http"
 	"sync"
@@ -11,17 +10,6 @@ import (
 	"github.com/google/uuid"
 	"quiz.superfan.com/apis/utils"
 )
-
-const ledgerCheckStatusSettingKey = "ledgerCheckStatus"
-
-type ledgerCheckRecord struct {
-	JobID          string     `json:"jobId,omitempty"`
-	Status         string     `json:"status"`
-	Period         string     `json:"period,omitempty"`
-	Message        string     `json:"message,omitempty"`
-	LastCheckRunAt *time.Time `json:"lastCheckRunAt,omitempty"`
-	CheckedAt      *time.Time `json:"checkedAt,omitempty"`
-}
 
 // LedgerCheckStatus is returned by GET /admin/ledger/status.
 type LedgerCheckStatus struct {
@@ -34,49 +22,76 @@ type LedgerCheckStatus struct {
 	IsReconciled        *bool   `json:"isReconciled,omitempty"`
 }
 
+type ledgerCheckOutcome struct {
+	status  string
+	runAt   time.Time
+	message string
+}
+
+// LedgerCheckRunner triggers manual checks and reports status on top of the
+// persisted LedgerReconciliationCheck row written by the reconciliation service.
 type LedgerCheckRunner struct {
 	service LedgerService
 
 	mu           sync.Mutex
 	runningJobID string
+	lastOutcome  *ledgerCheckOutcome
 }
 
 func NewLedgerCheckRunner(service LedgerService) *LedgerCheckRunner {
 	return &LedgerCheckRunner{service: service}
 }
 
-// Status reports the current check state plus the next scheduled 2:00 AM WAT sync.
-func (r *LedgerCheckRunner) Status() LedgerCheckStatus {
+// Status reports the latest persisted check plus any in-flight manual run.
+func (r *LedgerCheckRunner) Status(ctx context.Context) LedgerCheckStatus {
 	now, err := lagosNow()
 	if err != nil {
 		now = time.Now()
 	}
 
-	record := loadLedgerCheckRecord()
-
 	r.mu.Lock()
 	runningJobID := r.runningJobID
+	outcome := r.lastOutcome
 	r.mu.Unlock()
 
-	status := record.Status
-	jobID := record.JobID
+	status := "idle"
+	message := ""
+	var lastRunAt *time.Time
+
+	report, err := r.service.GetLatestReconciliation(ctx)
+	if err != nil {
+		log.Printf("[LedgerCheck] failed to load latest reconciliation: %v", err)
+	} else if report != nil {
+		checkedAt := report.CheckedAt
+		lastRunAt = &checkedAt
+		status = "passed"
+		message = "Wallets and ledger are reconciled."
+		if !report.IsReconciled {
+			status = "failed"
+			message = "Ledger check found differences between wallets and ledger."
+		}
+	}
+
+	if outcome != nil && (lastRunAt == nil || outcome.runAt.After(*lastRunAt)) {
+		status = outcome.status
+		message = outcome.message
+		runAt := outcome.runAt
+		lastRunAt = &runAt
+	}
+
 	if runningJobID != "" {
 		status = "running"
-		jobID = runningJobID
-	}
-	if status == "" {
-		status = "idle"
 	}
 
 	result := LedgerCheckStatus{
 		Period:              now.Format("01/2006"),
-		NextScheduledSyncAt: nextLedgerSyncAt(now).Format(time.RFC3339),
+		NextScheduledSyncAt: nextLedgerReconciliationTime(now).In(lagosLocation()).Format(time.RFC3339),
 		CheckStatus:         status,
-		JobID:               jobID,
-		Message:             record.Message,
+		JobID:               runningJobID,
+		Message:             message,
 	}
-	if record.LastCheckRunAt != nil {
-		formatted := record.LastCheckRunAt.In(lagosLocation()).Format(time.RFC3339)
+	if lastRunAt != nil {
+		formatted := lastRunAt.In(lagosLocation()).Format(time.RFC3339)
 		result.LastCheckRunAt = &formatted
 	}
 	if status == "passed" || status == "failed" {
@@ -116,119 +131,36 @@ func (r *LedgerCheckRunner) run(jobID string) {
 		r.mu.Unlock()
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
 	now, err := lagosNow()
 	if err != nil {
 		now = time.Now()
 	}
-
-	record := ledgerCheckRecord{
-		JobID:          jobID,
-		Status:         "failed",
-		Period:         now.Format("01/2006"),
-		LastCheckRunAt: &now,
-	}
+	outcome := &ledgerCheckOutcome{runAt: now}
 
 	report, err := r.service.GetReconciliation(ctx)
 	switch {
 	case err != nil:
-		record.Message = "Ledger check failed: " + err.Error()
+		outcome.status = "failed"
+		outcome.message = "Ledger check failed: " + err.Error()
 		log.Printf("[LedgerCheck] job=%s failed: %v", jobID, err)
 	case report != nil && report.IsReconciled:
-		checkedAt := report.CheckedAt
-		record.Status = "passed"
-		record.CheckedAt = &checkedAt
-		record.Message = "Wallets and ledger are reconciled."
+		outcome.status = "passed"
+		outcome.message = "Wallets and ledger are reconciled."
+	case report != nil:
+		outcome.status = "failed"
+		outcome.message = "Ledger check found differences between wallets and ledger."
 	default:
-		if report != nil {
-			checkedAt := report.CheckedAt
-			record.CheckedAt = &checkedAt
-		}
-		record.Message = "Ledger check found differences between wallets and ledger."
+		outcome.status = "failed"
+		outcome.message = "Ledger check returned no reconciliation report."
+	}
+	if report != nil {
+		outcome.runAt = report.CheckedAt
 	}
 
-	saveLedgerCheckRecord(record)
-}
-
-// StartDailyScheduler runs the ledger check once per day at 2:00 AM WAT.
-func (r *LedgerCheckRunner) StartDailyScheduler() {
-	go func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
-			r.runScheduledIfDue()
-		}
-	}()
-}
-
-func (r *LedgerCheckRunner) runScheduledIfDue() {
-	now, err := lagosNow()
-	if err != nil || now.Hour() < 2 {
-		return
-	}
-
-	record := loadLedgerCheckRecord()
-	if record.LastCheckRunAt != nil && sameLagosDay(*record.LastCheckRunAt, now) {
-		return
-	}
-
-	if _, err := r.StartManualCheck(); err != nil {
-		return
-	}
-}
-
-func nextLedgerSyncAt(now time.Time) time.Time {
-	next := time.Date(now.Year(), now.Month(), now.Day(), 2, 0, 0, 0, now.Location())
-	if !next.After(now) {
-		next = next.AddDate(0, 0, 1)
-	}
-	return next
-}
-
-func loadLedgerCheckRecord() ledgerCheckRecord {
-	record := ledgerCheckRecord{Status: "idle"}
-	if utils.DB == nil {
-		return record
-	}
-
-	var row struct {
-		Value string
-	}
-	if err := utils.DB.Raw(
-		`SELECT "value" FROM "platform_settings" WHERE "key" = ? LIMIT 1`,
-		ledgerCheckStatusSettingKey,
-	).Scan(&row).Error; err != nil {
-		log.Printf("[LedgerCheck] failed to load status record: %v", err)
-		return record
-	}
-	if row.Value != "" {
-		if err := json.Unmarshal([]byte(row.Value), &record); err != nil {
-			log.Printf("[LedgerCheck] failed to decode status record: %v", err)
-		}
-	}
-	if record.Status == "" {
-		record.Status = "idle"
-	}
-	return record
-}
-
-func saveLedgerCheckRecord(record ledgerCheckRecord) {
-	if utils.DB == nil {
-		return
-	}
-	payload, err := json.Marshal(record)
-	if err != nil {
-		log.Printf("[LedgerCheck] failed to encode status record: %v", err)
-		return
-	}
-	if err := utils.DB.Exec(
-		`INSERT INTO platform_settings ("key", "value", "updated_at") VALUES (?, ?, ?) ON CONFLICT ("key") DO UPDATE SET "value" = EXCLUDED."value", "updated_at" = EXCLUDED."updated_at"`,
-		ledgerCheckStatusSettingKey,
-		string(payload),
-		time.Now().UTC(),
-	).Error; err != nil {
-		log.Printf("[LedgerCheck] failed to save status record: %v", err)
-	}
+	r.mu.Lock()
+	r.lastOutcome = outcome
+	r.mu.Unlock()
 }

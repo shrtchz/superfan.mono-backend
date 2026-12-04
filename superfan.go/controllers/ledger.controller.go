@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -63,13 +62,7 @@ func resolveLedgerActor(c *gin.Context, fallback string) (string, error) {
 	return fmt.Sprintf("user:%d", userID), nil
 }
 
-var ledgerCheckSchedulerOnce sync.Once
-
 func RegisterLedgerRoutes(router *gin.RouterGroup, lc *LedgerController) {
-	ledgerCheckSchedulerOnce.Do(func() {
-		lc.checkRunner.StartDailyScheduler()
-	})
-
 	ledgerGroup := router.Group("/admin/ledger")
 	ledgerGroup.Use(middleware.InternalOrAuthRequired(), middleware.InternalOrAdminRequired())
 	{
@@ -77,7 +70,8 @@ func RegisterLedgerRoutes(router *gin.RouterGroup, lc *LedgerController) {
 		ledgerGroup.GET("/summary", lc.GetLedgerSummary)
 		ledgerGroup.GET("/status", lc.GetCheckStatus)
 		ledgerGroup.POST("/checks/run", lc.RunLedgerCheck)
-		ledgerGroup.GET("/reconciliation", lc.GetReconciliation)
+		ledgerGroup.GET("/reconciliation", lc.GetLatestReconciliation)
+		ledgerGroup.POST("/reconciliation/run", lc.GetReconciliation)
 		ledgerGroup.GET("/approvals", lc.GetLedgerApprovals)
 		ledgerGroup.POST("/approvals", lc.CreateLedgerApproval)
 		ledgerGroup.POST("/approvals/:id/approve", lc.ApproveLedgerApproval)
@@ -555,7 +549,7 @@ func (lc *LedgerController) GetReconciliation(c *gin.Context) {
 
 // GetCheckStatus handles GET /admin/ledger/status.
 func (lc *LedgerController) GetCheckStatus(c *gin.Context) {
-	utils.Success(c, http.StatusOK, "Ledger check status fetched", lc.checkRunner.Status())
+	utils.Success(c, http.StatusOK, "Ledger check status fetched", lc.checkRunner.Status(c.Request.Context()))
 }
 
 // RunLedgerCheck handles POST /admin/ledger/checks/run.
@@ -575,6 +569,17 @@ func (lc *LedgerController) RunLedgerCheck(c *gin.Context) {
 		"jobId":       jobID,
 		"checkStatus": "running",
 	})
+}
+
+func (lc *LedgerController) GetLatestReconciliation(c *gin.Context) {
+	report, err := lc.ledgerService.GetLatestReconciliation(c.Request.Context())
+	if err != nil {
+		log.Printf("[LEDGER_ERROR] GetLatestReconciliation failed: %v", err)
+		utils.SendError(c, http.StatusInternalServerError, "RECONCILIATION_ERROR", "Failed to fetch latest ledger reconciliation")
+		return
+	}
+
+	utils.Success(c, http.StatusOK, "Latest ledger reconciliation retrieved", report)
 }
 
 // BroadcastLedgerUpdate is a helper to broadcast new transactions to the admin dashboard via WebSockets.

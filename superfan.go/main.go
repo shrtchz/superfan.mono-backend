@@ -148,7 +148,7 @@ func init() {
 	if pgURI != "" {
 		utils.ConnectPostgres(pgURI)
 		if utils.DB != nil {
-			if err := utils.DB.AutoMigrate(&models.AdCampaign{}, &models.AdPlacement{}, &models.AdEvent{}, &models.PaymentIntent{}, &models.WalletTransaction{}, &models.LedgerJournalLine{}, &models.LedgerApproval{}, &models.ReconciliationStatementRow{}, &models.ReconciliationResolution{}, &models.LedgerPeriodClose{}, &models.BankStatementProfile{}, &models.ProviderReportPull{}); err != nil {
+			if err := utils.DB.AutoMigrate(&models.AdCampaign{}, &models.AdPlacement{}, &models.AdEvent{}, &models.PaymentIntent{}, &models.WalletTransaction{}, &models.LedgerJournalLine{}, &models.LedgerApproval{}, &models.ReconciliationStatementRow{}, &models.ReconciliationResolution{}, &models.LedgerPeriodClose{}, &models.BankStatementProfile{}, &models.ProviderReportPull{}, &models.LedgerReconciliationCheck{}); err != nil {
 				log.Fatalf("failed to migrate ads, payment intent and ledger tables: %v", err)
 			}
 			if err := utils.DB.Exec(`ALTER TABLE "AdCampaign" ADD COLUMN IF NOT EXISTS "placementType" TEXT`).Error; err != nil {
@@ -238,6 +238,9 @@ func init() {
 	// Wire Ledger
 	ledgerSvc = services.NewLedgerService(utils.DB)
 	ledgerCtrl = controllers.NewLedgerController(ledgerSvc)
+	if utils.DB != nil {
+		go services.RunLedgerReconciliationScheduler(ctx, ledgerSvc)
+	}
 
 	// Launch Airtable sync in the background
 	go services.SyncFromAirtable(qs)
