@@ -727,6 +727,22 @@ model WalletTransaction {
   @@index([currency])
 }
 
+model LedgerJournalLine {
+  id            Int      @id @default(autoincrement())
+  transactionId Int
+  trx_ref       String   @db.VarChar(128)
+  accountCode   String   @db.VarChar(32)
+  accountName   String   @db.VarChar(128)
+  accountType   String   @db.VarChar(32)
+  debit         Float    @default(0)
+  credit        Float    @default(0)
+  currency      String   @default("NGN") @db.VarChar(16)
+  createdAt     DateTime
+
+  @@index([transactionId])
+  @@index([trx_ref])
+}
+
 model exchangeRate {
   id           Int      @id @default(autoincrement())
   fromCurrency String
