@@ -9,9 +9,9 @@ import (
 )
 
 const (
-	ledgerReconciliationHourUTC = 2
-	ledgerReconciliationRetry   = time.Minute
-	ledgerReconciliationTimeout = 10 * time.Minute
+	ledgerReconciliationHourUTC              = 2
+	ledgerReconciliationRetry                = time.Minute
+	ledgerReconciliationTimeout              = 10 * time.Minute
 	ledgerReconciliationAdvisoryLockID int64 = 0x4c4544474552
 )
 
