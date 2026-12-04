@@ -114,28 +114,43 @@ export class AdminService {
     permissionIds: number[],
   ): Promise<any> {
     try {
-      // ── Guard: email must not already belong to an admin ──────────────────
-      const existingUser = await prisma.user.findUnique({
-        where: { email },
+      const normalizedEmail = email.trim().toLowerCase();
+
+      // ── Guard: email must not already belong to an active admin ───────────
+      const existingUser = await prisma.user.findFirst({
+        where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
         include: { admin: true, subAdmin: true },
       });
       if (existingUser) {
         const existingRole = String(existingUser.roleName || '')
           .trim()
           .toLowerCase();
-        if (
+        const holdsAdminRole =
           existingRole === 'superadmin' ||
           existingRole === 'subadmin' ||
-          existingUser.admin ||
-          existingUser.subAdmin
-        ) {
+          Boolean(existingUser.admin) ||
+          Boolean(existingUser.subAdmin);
+
+        if (existingUser.isDeleted || existingRole === 'deleted') {
+          // Removed admins used to keep their original email on the
+          // soft-deleted row, which permanently blocked re-inviting them.
+          await prisma.user.update({
+            where: { id: existingUser.id },
+            data: {
+              email: `deleted_admin_${existingUser.id}_${Date.now()}@deleted.superfan.invalid`,
+            },
+          });
+        } else if (holdsAdminRole) {
           throw new ForbiddenException('An admin with this email already exists');
         }
       }
 
       // ── Guard: avoid duplicate active pending invites for the same email ──
       const existingInvite = await prisma.subAdminInvite.findFirst({
-        where: { email, expiresAt: { gt: new Date() } },
+        where: {
+          email: { equals: normalizedEmail, mode: 'insensitive' },
+          expiresAt: { gt: new Date() },
+        },
       });
       if (existingInvite) {
         throw new BadRequestException(
@@ -178,7 +193,7 @@ export class AdminService {
       // ── Persist invite ────────────────────────────────────────────────────
       const invite = await prisma.subAdminInvite.create({
         data: {
-          email,
+          email: normalizedEmail,
           token,
           expiresAt,
           adminType: storedAdminType,
@@ -204,7 +219,7 @@ export class AdminService {
         storedAdminType === 'superadmin' ? 'Super Admin' : 'Sub Admin';
 
       await this.mail.subAdminInvitationEmail(
-        email,
+        normalizedEmail,
         inviterUsername,
         inviteLink,
         emailRoleLabel,
@@ -355,8 +370,8 @@ export class AdminService {
         accessLevel = 'Restricted Admin';
       }
 
-      const existingUser = await prisma.user.findUnique({
-        where: { email: invite.email },
+      const existingUser = await prisma.user.findFirst({
+        where: { email: { equals: invite.email, mode: 'insensitive' } },
         select: { id: true },
       });
 
@@ -461,25 +476,6 @@ export class AdminService {
 
   async acceptInvitedSubAdmin(dto: SubAdminDto): Promise<any> {
     try {
-      const normalizedUsername = dto.username?.trim();
-      if (!normalizedUsername || !/^[a-zA-Z0-9_-]+$/.test(normalizedUsername)) {
-        throw new BadRequestException(
-          'Username can only contain letters, numbers, - and _.',
-        );
-      }
-
-      const plainPassword = dto.password;
-      const password = await argon.hash(dto.password);
-
-      // confirm username does not exist
-      const check_username = await prisma.user.findFirst({
-        where: { username: normalizedUsername },
-      });
-
-      if (check_username) {
-        throw new ForbiddenException('Username already exists');
-      }
-
       // confirm invite token + load the adminType stored at invite time
       const check_token = await prisma.subAdminInvite.findFirst({
         where: { token: dto.inviteToken },
@@ -502,6 +498,35 @@ export class AdminService {
         throw new ForbiddenException('Email does not match invitation');
       }
       const inviteEmail = check_token.email;
+
+      // The invited email may already have an account (e.g. the person was
+      // removed as an admin but kept as a client, or a plain client is being
+      // invited). Promote that account instead of inserting a duplicate row.
+      const existingAccount = await prisma.user.findFirst({
+        where: { email: { equals: inviteEmail, mode: 'insensitive' } },
+      });
+      if (existingAccount) {
+        return this.acceptExistingUserInvite(check_token.token);
+      }
+
+      const normalizedUsername = dto.username?.trim();
+      if (!normalizedUsername || !/^[a-zA-Z0-9_-]+$/.test(normalizedUsername)) {
+        throw new BadRequestException(
+          'Username can only contain letters, numbers, - and _.',
+        );
+      }
+
+      const plainPassword = dto.password;
+      const password = await argon.hash(dto.password);
+
+      // confirm username does not exist
+      const check_username = await prisma.user.findFirst({
+        where: { username: normalizedUsername },
+      });
+
+      if (check_username) {
+        throw new ForbiddenException('Username already exists');
+      }
 
       // Use the adminType stored on the invite, falling back to dto.roleName
       const effectiveRoleName = check_token.adminType || dto.roleName || 'subadmin';
@@ -677,8 +702,8 @@ export class AdminService {
         throw new ForbiddenException('Invitation token has expired');
       }
 
-      const existingUser = await prisma.user.findUnique({
-        where: { email: invite.email },
+      const existingUser = await prisma.user.findFirst({
+        where: { email: { equals: invite.email, mode: 'insensitive' } },
         include: { admin: true, subAdmin: true },
       });
 
@@ -739,6 +764,8 @@ export class AdminService {
         data: {
           roleName: effectiveRoleName,
           active: true,
+          isDeleted: false,
+          deletedAt: null,
           ...(clerkId && !existingUser.clerkUserId ? { clerkUserId: clerkId } : {}),
         },
       });

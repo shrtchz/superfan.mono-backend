@@ -17,6 +17,7 @@ jest.mock('../prisma/prisma', () => ({
       findMany: jest.fn(),
       count: jest.fn(),
       create: jest.fn(),
+      update: jest.fn(),
     },
     permission: {
       findMany: jest.fn(),
@@ -399,6 +400,81 @@ describe('AdminService - inviteAdmin & access levels', () => {
       expect(res.data[0].active).toBe(false);
       expect(res.counts.active).toBe(5);
       expect(res.counts.inactive).toBe(3);
+    });
+  });
+
+  describe('7. Re-inviting removed admins', () => {
+    it('frees the email of a previously removed (soft-deleted) admin', async () => {
+      (prisma.user.findFirst as jest.Mock).mockResolvedValue({
+        id: 77,
+        email: 'removed@example.com',
+        roleName: 'subadmin',
+        isDeleted: true,
+        admin: null,
+        subAdmin: null,
+      });
+      (prisma.user.update as jest.Mock).mockResolvedValue({});
+      (prisma.permission.findMany as jest.Mock).mockResolvedValue([{ id: 1 }]);
+      (prisma.subAdminInvite.findFirst as jest.Mock).mockResolvedValue(null);
+      (prisma.subAdminInvite.create as jest.Mock).mockResolvedValue({ id: 105 });
+
+      await service.inviteAdmin(
+        ' Removed@Example.com ',
+        1,
+        'odofin',
+        'restricted',
+        false,
+        [1],
+      );
+
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: 77 },
+        data: { email: expect.stringContaining('@deleted.superfan.invalid') },
+      });
+      expect(prisma.subAdminInvite.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ email: 'removed@example.com' }),
+      });
+    });
+
+    it('still rejects an email that belongs to an active admin', async () => {
+      (prisma.user.findFirst as jest.Mock).mockResolvedValue({
+        id: 5,
+        roleName: 'subadmin',
+        isDeleted: false,
+        admin: null,
+        subAdmin: { id: 3 },
+      });
+
+      await expect(
+        service.inviteAdmin('admin@example.com', 1, 'odofin', 'full', false, []),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prisma.subAdminInvite.create).not.toHaveBeenCalled();
+    });
+
+    it('promotes an existing non-admin account on invite acceptance', async () => {
+      (prisma.subAdminInvite.findFirst as jest.Mock).mockResolvedValue({
+        id: 101,
+        token: 'invite-token',
+        email: 'client@example.com',
+        expiresAt: new Date(Date.now() + 100_000),
+        adminType: 'subadmin',
+      });
+      (prisma.user.findFirst as jest.Mock).mockResolvedValue({
+        id: 9,
+        roleName: 'client',
+      });
+      const promote = jest
+        .spyOn(service, 'acceptExistingUserInvite')
+        .mockResolvedValue({ message: 'promoted' });
+
+      const res = await service.acceptInvitedSubAdmin({
+        inviteToken: 'invite-token',
+        email: 'client@example.com',
+      } as any);
+
+      expect(promote).toHaveBeenCalledWith('invite-token');
+      expect(prisma.user.create).not.toHaveBeenCalled();
+      expect(res).toEqual({ message: 'promoted' });
     });
   });
 });
