@@ -404,15 +404,10 @@ type activeSessionLookup struct {
 
 func loadSessionByID(sessionID string, userID int, allowCompleted bool) (*activeSessionLookup, error) {
 	var ongoing models.OngoingQuiz
-	query := utils.DB.
+	err := utils.DB.
 		Preload("QuizAttempt").
-		Where(`"id" = ?`, sessionID)
-
-	if !allowCompleted {
-		query = query.Where(`"isCompleted" = ?`, false)
-	}
-
-	err := query.First(&ongoing).Error
+		Where(`"id" = ?`, sessionID).
+		First(&ongoing).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, utils.NewAppError(http.StatusNotFound, "SESSION_NOT_FOUND", "Quiz session not found.")
 	}

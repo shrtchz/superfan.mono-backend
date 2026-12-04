@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"quiz.superfan.com/apis/models"
 	"quiz.superfan.com/apis/utils"
 )
@@ -469,56 +470,86 @@ func (s *QuizSessionV2Service) SaveAnswer(sessionID string, req models.SaveAnswe
 		return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to resolve timezone")
 	}
 
-	answers := parseStoredSessionAnswers(lookup.record.Answers)
-	for _, answer := range answers {
-		if answer.QuizID == questionID && strings.TrimSpace(answer.SelectedAnswer) != "" {
-			alreadySubmittedCorrect := gradeAnswer(answer.SelectedAnswer, correctAnswer, options)
-			return &models.SaveAnswerV2Result{
-				Answer: models.SavedAnswerV2Feedback{
-					QuestionID:           questionID,
-					SelectedAnswer:       answer.SelectedAnswer,
-					IsCorrect:            alreadySubmittedCorrect,
-					CorrectAnswer:        correctAnswer,
-					CorrectAnswerDisplay: correctDisplay,
-					Earning:              questionEarningValue(question, alreadySubmittedCorrect),
-					AnsweredAt:           isoTime(answer.AnsweredAt),
-				},
-				Session: models.SaveAnswerV2Session{
-					ID:             sessionID,
-					CurrentIndex:   len(answers),
-					AnswersCount:   len(answers),
-					IsLastQuestion: len(answers) >= lookup.record.TotalQuestions,
-					Status:         deriveSessionStatus(lookup.record, false),
-				},
-				AlreadySubmitted: true,
-			}, nil
+	var (
+		currentIndex     int
+		answersCount     int
+		alreadySubmitted bool
+		existingAnswer   storedSessionAnswer
+		lockedRecord     models.OngoingQuiz
+	)
+	if err := utils.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where(`"id" = ? AND "userId" = ? AND "isCompleted" = ?`, sessionID, req.UserID, false).
+			First(&lockedRecord).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return utils.NewAppError(http.StatusConflict, "SESSION_ALREADY_COMPLETED", "Quiz session has already been completed.")
+			}
+			return utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to lock quiz session")
 		}
+
+		answers := parseStoredSessionAnswers(lockedRecord.Answers)
+		for _, answer := range answers {
+			if answer.QuizID == questionID && strings.TrimSpace(answer.SelectedAnswer) != "" {
+				alreadySubmitted = true
+				existingAnswer = answer
+				currentIndex = len(answers)
+				answersCount = len(answers)
+				return nil
+			}
+		}
+
+		answers = append(answers, storedSessionAnswer{
+			QuizID:         questionID,
+			SelectedAnswer: selectedAnswer,
+			AnsweredAt:     now,
+			IsCorrect:      isCorrect,
+		})
+
+		answersJSON, marshalErr := json.Marshal(answers)
+		if marshalErr != nil {
+			return utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to persist answer")
+		}
+
+		currentIndex = len(answers)
+		answersCount = len(answers)
+		if err := tx.Model(&models.OngoingQuiz{}).
+			Where(`"id" = ? AND "userId" = ? AND "isCompleted" = ?`, sessionID, req.UserID, false).
+			Updates(map[string]interface{}{
+				"answers":      json.RawMessage(answersJSON),
+				"currentIndex": currentIndex,
+				"updatedAt":    now,
+			}).Error; err != nil {
+			return utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to save answer")
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 
-	answers = append(answers, storedSessionAnswer{
-		QuizID:         questionID,
-		SelectedAnswer: selectedAnswer,
-		AnsweredAt:     now,
-		IsCorrect:      isCorrect,
-	})
-
-	answersJSON, err := json.Marshal(answers)
-	if err != nil {
-		return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to persist answer")
+	if alreadySubmitted {
+		alreadySubmittedCorrect := gradeAnswer(existingAnswer.SelectedAnswer, correctAnswer, options)
+		return &models.SaveAnswerV2Result{
+			Answer: models.SavedAnswerV2Feedback{
+				QuestionID:           questionID,
+				SelectedAnswer:       existingAnswer.SelectedAnswer,
+				IsCorrect:            alreadySubmittedCorrect,
+				CorrectAnswer:        correctAnswer,
+				CorrectAnswerDisplay: correctDisplay,
+				Earning:              questionEarningValue(question, alreadySubmittedCorrect),
+				AnsweredAt:           isoTime(existingAnswer.AnsweredAt),
+			},
+			Session: models.SaveAnswerV2Session{
+				ID:             sessionID,
+				CurrentIndex:   currentIndex,
+				AnswersCount:   answersCount,
+				IsLastQuestion: answersCount >= lockedRecord.TotalQuestions,
+				Status:         deriveSessionStatus(&lockedRecord, false),
+			},
+			AlreadySubmitted: true,
+		}, nil
 	}
 
-	currentIndex := len(answers)
-	if err := utils.DB.Model(&models.OngoingQuiz{}).
-		Where(`"id" = ? AND "userId" = ? AND "isCompleted" = ?`, sessionID, req.UserID, false).
-		Updates(map[string]interface{}{
-			"answers":      json.RawMessage(answersJSON),
-			"currentIndex": currentIndex,
-			"updatedAt":    now,
-		}).Error; err != nil {
-		return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to save answer")
-	}
-
-	totalQuestions := lookup.record.TotalQuestions
+	totalQuestions := lockedRecord.TotalQuestions
 	return &models.SaveAnswerV2Result{
 		Answer: models.SavedAnswerV2Feedback{
 			QuestionID:           questionID,
@@ -532,9 +563,148 @@ func (s *QuizSessionV2Service) SaveAnswer(sessionID string, req models.SaveAnswe
 		Session: models.SaveAnswerV2Session{
 			ID:             sessionID,
 			CurrentIndex:   currentIndex,
-			AnswersCount:   len(answers),
+			AnswersCount:   answersCount,
 			IsLastQuestion: currentIndex >= totalQuestions,
-			Status:         deriveSessionStatus(lookup.record, false),
+			Status:         deriveSessionStatus(&lockedRecord, false),
+		},
+	}, nil
+}
+
+// SaveAnswersBatch grades and persists multiple buffered answers in a single locked transaction.
+func (s *QuizSessionV2Service) SaveAnswersBatch(sessionID string, req models.SaveAnswersBatchV2Request) (*models.SaveAnswersBatchV2Result, error) {
+	if utils.DB == nil {
+		return nil, utils.NewAppError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "postgres is not configured")
+	}
+
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, utils.NewAppError(http.StatusBadRequest, "INVALID_REQUEST", "sessionId is required")
+	}
+
+	if _, err := s.loadUser(req.UserID); err != nil {
+		return nil, err
+	}
+
+	lookup, err := loadSessionByID(sessionID, req.UserID, false)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := ensureSessionAcceptsAnswers(lookup); err != nil {
+		return nil, err
+	}
+
+	now, err := lagosNow()
+	if err != nil {
+		return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to resolve timezone")
+	}
+
+	type gradedItem struct {
+		questionID     string
+		selectedAnswer string
+		isCorrect      bool
+	}
+	graded := make([]gradedItem, 0, len(req.Answers))
+	seen := make(map[string]bool, len(req.Answers))
+
+	for _, item := range req.Answers {
+		qID := strings.TrimSpace(item.QuestionID)
+		sel := strings.TrimSpace(item.SelectedAnswer)
+		if qID == "" || sel == "" || seen[qID] {
+			continue
+		}
+		seen[qID] = true
+
+		question, qErr := findQuestionInSession(lookup.record, qID)
+		if qErr != nil {
+			return nil, qErr
+		}
+		answerPayload, aErr := s.quizService.GetQuizAnswerById(qID)
+		if aErr != nil {
+			return nil, utils.NewAppError(http.StatusUnprocessableEntity, "ANSWER_LOOKUP_FAILED", "Unable to verify answer for this question.")
+		}
+		correctAnswer := stringField(answerPayload, "answer")
+		if correctAnswer == "" {
+			return nil, utils.NewAppError(http.StatusUnprocessableEntity, "ANSWER_LOOKUP_FAILED", "Correct answer was not found for this question.")
+		}
+		options := stringSliceField(question["options"])
+		graded = append(graded, gradedItem{
+			questionID:     qID,
+			selectedAnswer: sel,
+			isCorrect:      gradeAnswer(sel, correctAnswer, options),
+		})
+	}
+
+	var (
+		savedCount   int
+		currentIndex int
+		answersCount int
+		lockedRecord models.OngoingQuiz
+	)
+	if err := utils.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where(`"id" = ? AND "userId" = ? AND "isCompleted" = ?`, sessionID, req.UserID, false).
+			First(&lockedRecord).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return utils.NewAppError(http.StatusConflict, "SESSION_ALREADY_COMPLETED", "Quiz session has already been completed.")
+			}
+			return utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to lock quiz session")
+		}
+
+		answers := parseStoredSessionAnswers(lockedRecord.Answers)
+		existing := make(map[string]bool, len(answers))
+		for _, a := range answers {
+			if strings.TrimSpace(a.SelectedAnswer) != "" {
+				existing[a.QuizID] = true
+			}
+		}
+
+		for _, g := range graded {
+			if existing[g.questionID] {
+				continue
+			}
+			existing[g.questionID] = true
+			answers = append(answers, storedSessionAnswer{
+				QuizID:         g.questionID,
+				SelectedAnswer: g.selectedAnswer,
+				AnsweredAt:     now,
+				IsCorrect:      g.isCorrect,
+			})
+			savedCount++
+		}
+
+		currentIndex = len(answers)
+		answersCount = len(answers)
+		if savedCount == 0 {
+			return nil
+		}
+
+		answersJSON, marshalErr := json.Marshal(answers)
+		if marshalErr != nil {
+			return utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to persist answers")
+		}
+
+		if err := tx.Model(&models.OngoingQuiz{}).
+			Where(`"id" = ? AND "userId" = ? AND "isCompleted" = ?`, sessionID, req.UserID, false).
+			Updates(map[string]interface{}{
+				"answers":      json.RawMessage(answersJSON),
+				"currentIndex": currentIndex,
+				"updatedAt":    now,
+			}).Error; err != nil {
+			return utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to save answers batch")
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	return &models.SaveAnswersBatchV2Result{
+		SavedCount: savedCount,
+		Session: models.SaveAnswerV2Session{
+			ID:             sessionID,
+			CurrentIndex:   currentIndex,
+			AnswersCount:   answersCount,
+			IsLastQuestion: currentIndex >= lockedRecord.TotalQuestions,
+			Status:         deriveSessionStatus(&lockedRecord, false),
 		},
 	}, nil
 }

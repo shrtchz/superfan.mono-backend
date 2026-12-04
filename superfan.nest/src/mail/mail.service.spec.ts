@@ -26,7 +26,7 @@ describe('MailService admin invitation labels', () => {
   ])('uses %s as the %s email label', async (inputRole, expectedRole) => {
     await service.subAdminInvitationEmail(
       'invitee@example.com',
-      'inviter',
+      'odofin smith',
       'https://example.com/invite',
       inputRole,
       7,
@@ -37,7 +37,10 @@ describe('MailService admin invitation labels', () => {
       'send_email',
       expect.objectContaining({
         subject: `You have been invited to be a ${expectedRole}`,
-        context: expect.objectContaining({ role: expectedRole }),
+        context: expect.objectContaining({
+          role: expectedRole,
+          inviterName: 'Odofin Smith',
+        }),
       }),
     );
   });

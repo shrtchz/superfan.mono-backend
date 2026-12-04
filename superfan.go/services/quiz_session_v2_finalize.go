@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -22,6 +23,8 @@ import (
 )
 
 const defaultPointsToNairaRate = 1000
+
+var errSessionAlreadyCompleted = errors.New("quiz session already completed")
 
 func getPointsToNairaRate() int {
 	if utils.DB != nil {
@@ -163,8 +166,8 @@ func (s *QuizSessionV2Service) finalizeSession(
 
 	var referralNotification *referralFirstTestNotification
 	if err := utils.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&models.OngoingQuiz{}).
-			Where(`"id" = ? AND "userId" = ?`, sessionID, req.UserID).
+		updated := tx.Model(&models.OngoingQuiz{}).
+			Where(`"id" = ? AND "userId" = ? AND "isCompleted" = ?`, sessionID, req.UserID, false).
 			Updates(map[string]interface{}{
 				"isCompleted":         true,
 				"completedAt":         now,
@@ -184,8 +187,12 @@ func (s *QuizSessionV2Service) finalizeSession(
 				"earnedAmount":        totalPoints,
 				"timeRemaining":       0,
 				"updatedAt":           now,
-			}).Error; err != nil {
-			return err
+			})
+		if updated.Error != nil {
+			return fmt.Errorf("update ongoing_quizzes: %w", updated.Error)
+		}
+		if updated.RowsAffected == 0 {
+			return errSessionAlreadyCompleted
 		}
 
 		if err := tx.Model(&models.QuizAttempt{}).
@@ -194,39 +201,48 @@ func (s *QuizSessionV2Service) finalizeSession(
 				"isCompleted": true,
 				"completedAt": now,
 			}).Error; err != nil {
-			return err
+			return fmt.Errorf("update QuizAttempt: %w", err)
 		}
 
-		for _, item := range submission.Responses {
+		if len(submission.Responses) > 0 {
 			accuracyLabel := fmt.Sprintf("%d%%", accuracyBonusPercent)
 			quizTime := strconv.Itoa(req.QuizTimeSeconds)
-			row := models.QuizLeaderboard{
-				UserID:         strconv.Itoa(req.UserID),
-				QuizID:         item.QuizID.Hex(),
-				Subject:        item.Subject,
-				TestLevel:      testLevel,
-				Score:          intPtr(submission.Score),
-				SelectedAnswer: item.SelectedAnswer,
-				QuizTime:       &quizTime,
-				AccuracyBonus:  &accuracyLabel,
-				CorrectAnswer:  item.CorrectAnswer,
-				Earning:        item.Earning,
-				SubmittedAt:    submission.SubmittedAt,
-				CreatedAt:      now,
-				UpdatedAt:      now,
+			leaderboardRows := make([]models.QuizLeaderboard, 0, len(submission.Responses))
+			for _, item := range submission.Responses {
+				leaderboardRows = append(leaderboardRows, models.QuizLeaderboard{
+					UserID:         strconv.Itoa(req.UserID),
+					QuizID:         item.QuizID.Hex(),
+					Subject:        item.Subject,
+					TestLevel:      testLevel,
+					Score:          intPtr(submission.Score),
+					SelectedAnswer: item.SelectedAnswer,
+					QuizTime:       &quizTime,
+					AccuracyBonus:  &accuracyLabel,
+					CorrectAnswer:  item.CorrectAnswer,
+					Earning:        item.Earning,
+					SubmittedAt:    submission.SubmittedAt,
+					CreatedAt:      now,
+					UpdatedAt:      now,
+				})
 			}
-			if err := tx.Create(&row).Error; err != nil {
-				return err
+			if err := tx.Create(&leaderboardRows).Error; err != nil {
+				return fmt.Errorf("insert QuizLeaderboard: %w", err)
 			}
 		}
 
 		if err := creditQuizReward(tx, req.UserID, amountInNaira, submission.Subject, submission.Score, totalPoints, now); err != nil {
-			return err
+			return fmt.Errorf("credit quiz reward: %w", err)
 		}
 
 		referralNotification, err = awardReferralFirstTestReward(tx, req.UserID, now)
-		return err
+		if err != nil {
+			return fmt.Errorf("award referral first test reward: %w", err)
+		}
+		return nil
 	}); err != nil {
+		if errors.Is(err, errSessionAlreadyCompleted) {
+			return nil, utils.NewAppError(http.StatusConflict, "SESSION_ALREADY_COMPLETED", "Quiz session has already been completed.")
+		}
 		log.Printf("[CompleteQuizSessionV2] finalize transaction failed (session=%s user=%d): %v", sessionID, req.UserID, err)
 		return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to finalize quiz session")
 	}
@@ -308,8 +324,8 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 
 	var referralNotification *referralFirstTestNotification
 	if err := utils.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&models.OngoingQuiz{}).
-			Where(`"id" = ? AND "userId" = ?`, sessionID, req.UserID).
+		updated := tx.Model(&models.OngoingQuiz{}).
+			Where(`"id" = ? AND "userId" = ? AND "isCompleted" = ?`, sessionID, req.UserID, false).
 			Updates(map[string]interface{}{
 				"isCompleted":         true,
 				"completedAt":         now,
@@ -329,8 +345,12 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 				"earnedAmount":        totalPoints,
 				"timeRemaining":       0,
 				"updatedAt":           now,
-			}).Error; err != nil {
-			return err
+			})
+		if updated.Error != nil {
+			return fmt.Errorf("update ongoing_quizzes (zero answers): %w", updated.Error)
+		}
+		if updated.RowsAffected == 0 {
+			return errSessionAlreadyCompleted
 		}
 
 		if err := tx.Model(&models.QuizAttempt{}).
@@ -339,16 +359,22 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 				"isCompleted": true,
 				"completedAt": now,
 			}).Error; err != nil {
-			return err
+			return fmt.Errorf("update QuizAttempt (zero answers): %w", err)
 		}
 
 		if err := creditQuizReward(tx, req.UserID, amountInNaira, testSubject, 0, totalPoints, now); err != nil {
-			return err
+			return fmt.Errorf("credit quiz reward (zero answers): %w", err)
 		}
 
 		referralNotification, err = awardReferralFirstTestReward(tx, req.UserID, now)
-		return err
+		if err != nil {
+			return fmt.Errorf("award referral first test reward (zero answers): %w", err)
+		}
+		return nil
 	}); err != nil {
+		if errors.Is(err, errSessionAlreadyCompleted) {
+			return nil, utils.NewAppError(http.StatusConflict, "SESSION_ALREADY_COMPLETED", "Quiz session has already been completed.")
+		}
 		log.Printf("[CompleteQuizSessionV2] finalize transaction failed (session=%s user=%d): %v", sessionID, req.UserID, err)
 		return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to finalize quiz session")
 	}
@@ -566,19 +592,24 @@ func notifyReferralFirstTestBonus(notification *referralFirstTestNotification) {
 	}
 }
 
+func creditSavingsWallet(tx *gorm.DB, userID int, amountInNaira float64) error {
+	return tx.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "userId"}},
+		DoUpdates: clause.Assignments(map[string]interface{}{
+			"balance":        gorm.Expr(`"Wallet"."balance" + ?`, amountInNaira),
+			"savingsBalance": gorm.Expr(`"Wallet"."savingsBalance" + ?`, amountInNaira),
+		}),
+	}).Create(&models.Wallet{
+		UserID:         userID,
+		Balance:        amountInNaira,
+		SavingsBalance: amountInNaira,
+	}).Error
+}
+
 func creditReferralTestBonus(tx *gorm.DB, userID, points int, pointType, title string, now time.Time) error {
 	amountInNaira := float64(points) / float64(getPointsToNairaRate())
-	updatedWallet := tx.Model(&models.Wallet{}).
-		Where(`"userId" = ?`, userID).
-		Updates(map[string]interface{}{
-			"balance":        gorm.Expr(`"balance" + ?`, amountInNaira),
-			"savingsBalance": gorm.Expr(`"savingsBalance" + ?`, amountInNaira),
-		})
-	if updatedWallet.Error != nil {
-		return updatedWallet.Error
-	}
-	if updatedWallet.RowsAffected != 1 {
-		return fmt.Errorf("wallet not found for referral reward user %d", userID)
+	if err := creditSavingsWallet(tx, userID, amountInNaira); err != nil {
+		return err
 	}
 
 	pointReference := "POINTS_" + uuid.NewString()
@@ -669,12 +700,7 @@ func creditQuizReward(tx *gorm.DB, userID int, amountInNaira float64, subject st
 	// 1. Credit the Savings Wallet (test quiz earnings always go to Savings Account).
 	//    Both the overall "balance" and the "savingsBalance" are incremented so the
 	//    earnings are visible in the Savings Wallet.
-	if err := tx.Model(&models.Wallet{}).
-		Where(`"userId" = ?`, userID).
-		Updates(map[string]interface{}{
-			"balance":        gorm.Expr(`"balance" + ?`, amountInNaira),
-			"savingsBalance": gorm.Expr(`"savingsBalance" + ?`, amountInNaira),
-		}).Error; err != nil {
+	if err := creditSavingsWallet(tx, userID, amountInNaira); err != nil {
 		return err
 	}
 
@@ -752,12 +778,13 @@ func creditQuizReward(tx *gorm.DB, userID int, amountInNaira float64, subject st
 	// 5. Record the points earned
 	pointRef := fmt.Sprintf("POINTS_%d", now.UnixNano())
 	if err := tx.Create(&models.Point{
-		ID:        uuid.NewString(),
-		UserID:    userID,
-		Points:    score,
-		Reference: &pointRef,
-		Type:      "quiz_reward",
-		CreatedAt: now,
+		ID:          uuid.NewString(),
+		UserID:      userID,
+		Points:      score,
+		Reference:   &pointRef,
+		Type:        "quiz_reward",
+		AccountType: "Savings",
+		CreatedAt:   now,
 	}).Error; err != nil {
 		return err
 	}

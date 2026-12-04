@@ -169,6 +169,35 @@ func (c *QuizSessionV2Controller) SaveAnswer(ctx *gin.Context) {
 	})
 }
 
+// SaveAnswersBatch handles PATCH /v2/quiz/sessions/:sessionId/answers/batch.
+func (c *QuizSessionV2Controller) SaveAnswersBatch(ctx *gin.Context) {
+	sessionID := strings.TrimSpace(ctx.Param("sessionId"))
+
+	var req models.SaveAnswersBatchV2Request
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		utils.SendError(ctx, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+
+	userID, allowed := authorizeSessionUserID(ctx, req.UserID)
+	if !allowed {
+		utils.SendError(ctx, http.StatusForbidden, "FORBIDDEN", "Cannot save answers for another user's quiz session")
+		return
+	}
+	req.UserID = userID
+
+	result, err := c.service.SaveAnswersBatch(sessionID, req)
+	if err != nil {
+		sendServiceError(ctx, err)
+		return
+	}
+
+	utils.Success(ctx, http.StatusOK, "Answers saved", gin.H{
+		"savedCount": result.SavedCount,
+		"session":    result.Session,
+	})
+}
+
 // SubmitSession handles POST /v2/quiz/sessions/:sessionId/submit.
 func (c *QuizSessionV2Controller) SubmitSession(ctx *gin.Context) {
 	sessionID := strings.TrimSpace(ctx.Param("sessionId"))
@@ -278,6 +307,7 @@ func RegisterQuizSessionV2Routes(rg *gin.RouterGroup, quizService services.QuizS
 		sessions.GET("/:sessionId", controller.GetSession)
 		sessions.PATCH("/:sessionId/begin", controller.BeginSession)
 		sessions.PATCH("/:sessionId/answers", controller.SaveAnswer)
+		sessions.PATCH("/:sessionId/answers/batch", controller.SaveAnswersBatch)
 		sessions.POST("/:sessionId/submit", controller.SubmitSession)
 		sessions.POST("/:sessionId/quit", controller.QuitSession)
 	}
