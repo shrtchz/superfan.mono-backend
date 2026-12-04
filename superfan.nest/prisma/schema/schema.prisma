@@ -687,6 +687,9 @@ model WalletTransaction {
   id           Int     @id @default(autoincrement())
   userId       Int
   amount       Float
+  provider     String? @db.VarChar(64)
+  fee          Float?  @default(0)
+  net_amount   Float?
   type         String?
   currency     String  @default("NGN")
   username     String?
