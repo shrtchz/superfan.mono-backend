@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -313,11 +315,12 @@ func findQuestionInSession(record *models.OngoingQuiz, questionID string) (map[s
 	for _, question := range questions {
 		if question.ID == questionID {
 			return map[string]interface{}{
-				"id":        question.ID,
-				"question":  question.Text,
-				"options":   question.Options,
-				"earning":   fmt.Sprint(question.Earning),
-				"testLevel": question.Level,
+				"id":             question.ID,
+				"question":       question.Text,
+				"options":        question.Options,
+				"earning":        fmt.Sprint(question.Earning),
+				"testLevel":      question.Level,
+				"englishMeaning": question.EnglishMeaning,
 			}, nil
 		}
 	}
@@ -415,6 +418,232 @@ func questionEarningValue(question map[string]interface{}, isCorrect bool) int {
 	var earning int
 	fmt.Sscanf(strings.TrimSpace(raw), "%d", &earning)
 	return earning
+}
+
+func questionEnglishMeaning(question map[string]interface{}) string {
+	for _, key := range []string{"englishMeaning", "EnglishMeaning", "english_meaning", "meaning"} {
+		if value := strings.TrimSpace(stringField(question, key)); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func resolveSelectedOptionIndex(selectedAnswer string, options []string) int {
+	normalized := normalizeAnswerText(selectedAnswer)
+	for index, option := range options {
+		if normalizeAnswerText(option) == normalized {
+			return index
+		}
+	}
+	if len(normalized) == 1 {
+		letter := normalized[0]
+		if letter >= 'a' && letter <= 'z' {
+			index := int(letter - 'a')
+			if index >= 0 && index < len(options) {
+				return index
+			}
+		}
+	}
+	return -1
+}
+
+func optionLetter(index int) string {
+	if index < 0 {
+		return ""
+	}
+	return string(rune('A' + index))
+}
+
+func buildAnswerFeedback(
+	question map[string]interface{},
+	questionID string,
+	selectedAnswer string,
+	correctAnswer string,
+	correctDisplay string,
+	options []string,
+	isCorrect bool,
+	earning int,
+	answeredAt time.Time,
+) models.SavedAnswerV2Feedback {
+	correctIndex := resolveCorrectOptionIndex(correctAnswer, options)
+	chosenIndex := resolveSelectedOptionIndex(selectedAnswer, options)
+
+	correctWord := correctAnswer
+	if correctIndex >= 0 && correctIndex < len(options) {
+		correctWord = options[correctIndex]
+	}
+
+	meaning := questionEnglishMeaning(question)
+	englishWord := meaning
+	if englishWord == "" {
+		englishWord = correctWord
+	}
+
+	return models.SavedAnswerV2Feedback{
+		QuestionID:           questionID,
+		SelectedAnswer:       selectedAnswer,
+		IsCorrect:            isCorrect,
+		CorrectAnswer:        correctAnswer,
+		CorrectAnswerDisplay: correctDisplay,
+		ChosenOptionID:       optionLetter(chosenIndex),
+		CorrectOptionID:      optionLetter(correctIndex),
+		ChosenOptionIndex:    chosenIndex,
+		CorrectOptionIndex:   correctIndex,
+		CorrectWord:          correctWord,
+		CorrectMeaning:       meaning,
+		EnglishWord:          englishWord,
+		Earning:              earning,
+		PointsAwarded:        earning,
+		AnsweredAt:           isoTime(answeredAt),
+	}
+}
+
+func sessionTotalQuestions(record *models.OngoingQuiz) int {
+	if record.TotalQuestions > 0 {
+		return record.TotalQuestions
+	}
+	return len(normalizeStoredQuestions(record.Questions))
+}
+
+func sessionEarnedPoints(record *models.OngoingQuiz, answers []storedSessionAnswer) int {
+	total := 0
+	for _, answer := range answers {
+		if !answer.IsCorrect {
+			continue
+		}
+		question, err := findQuestionInSession(record, answer.QuizID)
+		if err != nil {
+			continue
+		}
+		total += questionEarningValue(question, true)
+	}
+	return total
+}
+
+func sameLagosDay(a, b time.Time) bool {
+	location := lagosLocation()
+	left := a.In(location)
+	right := b.In(location)
+	return left.Year() == right.Year() && left.Month() == right.Month() && left.Day() == right.Day()
+}
+
+type tierDefinition struct {
+	name      string
+	threshold int
+}
+
+var duduTiers = []tierDefinition{
+	{name: "Bronze", threshold: 10000},
+	{name: "Silver", threshold: 50000},
+	{name: "Gold", threshold: 100000},
+	{name: "Platinum", threshold: 250000},
+	{name: "Legend", threshold: 500000},
+}
+
+func tierForPoints(points int) (current tierDefinition, next tierDefinition, hasCurrent bool, hasNext bool) {
+	for _, tier := range duduTiers {
+		if points >= tier.threshold {
+			current = tier
+			hasCurrent = true
+		}
+	}
+	for _, tier := range duduTiers {
+		if points < tier.threshold {
+			next = tier
+			hasNext = true
+			break
+		}
+	}
+	return current, next, hasCurrent, hasNext
+}
+
+func (s *QuizSessionV2Service) buildStreakProgress(userID int, priorAnswers []storedSessionAnswer, questionID string, isCorrect bool, now time.Time) *models.SessionV2StreakProgress {
+	var user models.User
+	if err := utils.DB.Select("id", "dailyStreak", "lastStreakDate").First(&user, userID).Error; err != nil {
+		log.Printf("[SaveAnswerV2] failed to load streak for user=%d: %v", userID, err)
+		return nil
+	}
+
+	progress := &models.SessionV2StreakProgress{}
+	alreadyCountedToday := user.LastStreakDate != nil && sameLagosDay(*user.LastStreakDate, now)
+	if alreadyCountedToday {
+		progress.Days = user.DailyStreak
+		return progress
+	}
+	if !isCorrect {
+		return progress
+	}
+
+	progress.Days = 1
+	if user.LastStreakDate != nil && sameLagosDay(*user.LastStreakDate, now.AddDate(0, 0, -1)) {
+		progress.Days = user.DailyStreak + 1
+	}
+
+	priorCorrectToday := false
+	for _, answer := range priorAnswers {
+		if answer.QuizID == questionID || !answer.IsCorrect {
+			continue
+		}
+		if sameLagosDay(answer.AnsweredAt, now) {
+			priorCorrectToday = true
+			break
+		}
+	}
+	progress.IsFirstCorrectToday = !priorCorrectToday
+	return progress
+}
+
+func (s *QuizSessionV2Service) buildTierProgress(userID int, priorPoints int, pointsAwarded int) *models.SessionV2TierProgress {
+	var total struct {
+		Total int
+	}
+	if err := utils.DB.Model(&models.Point{}).
+		Select(`COALESCE(SUM("points"), 0) AS total`).
+		Where(`"userId" = ?`, userID).
+		Scan(&total).Error; err != nil {
+		log.Printf("[SaveAnswerV2] failed to load lifetime points for user=%d: %v", userID, err)
+		return nil
+	}
+
+	if priorPoints < 0 {
+		priorPoints = 0
+	}
+	if pointsAwarded < 0 {
+		pointsAwarded = 0
+	}
+	lifetimeAfter := total.Total + priorPoints + pointsAwarded
+
+	beforeTier, _, hasBefore, _ := tierForPoints(total.Total)
+	afterTier, nextTier, hasAfter, hasNext := tierForPoints(lifetimeAfter)
+
+	progress := &models.SessionV2TierProgress{
+		LifetimePoints: lifetimeAfter,
+		PercentToNext:  100,
+	}
+	if hasAfter {
+		progress.Current = afterTier.name
+	}
+	if hasNext {
+		floor := 0
+		if hasAfter {
+			floor = afterTier.threshold
+		}
+		progress.Next = nextTier.name
+		progress.PointsToNext = nextTier.threshold - lifetimeAfter
+		if progress.PointsToNext < 0 {
+			progress.PointsToNext = 0
+		}
+		tierRange := nextTier.threshold - floor
+		percent := 0.0
+		if tierRange > 0 {
+			percent = float64(lifetimeAfter-floor) / float64(tierRange) * 100
+		}
+		progress.PercentToNext = math.Round(math.Min(100, math.Max(0, percent))*10) / 10
+	}
+
+	progress.JustCrossed = hasAfter && (!hasBefore || beforeTier.name != afterTier.name)
+	return progress
 }
 
 // SaveAnswer persists one answer and returns immediate feedback.
@@ -526,40 +755,59 @@ func (s *QuizSessionV2Service) SaveAnswer(sessionID string, req models.SaveAnswe
 		return nil, err
 	}
 
+	totalQuestions := sessionTotalQuestions(&lockedRecord)
+
 	if alreadySubmitted {
 		alreadySubmittedCorrect := gradeAnswer(existingAnswer.SelectedAnswer, correctAnswer, options)
+		alreadySubmittedEarning := questionEarningValue(question, alreadySubmittedCorrect)
+		priorAnswers := parseStoredSessionAnswers(lockedRecord.Answers)
+
+		feedback := buildAnswerFeedback(
+			question,
+			questionID,
+			existingAnswer.SelectedAnswer,
+			correctAnswer,
+			correctDisplay,
+			options,
+			alreadySubmittedCorrect,
+			alreadySubmittedEarning,
+			existingAnswer.AnsweredAt,
+		)
+		feedback.QuestionIndex = answersCount
+		feedback.TotalQuestions = totalQuestions
+
 		return &models.SaveAnswerV2Result{
-			Answer: models.SavedAnswerV2Feedback{
-				QuestionID:           questionID,
-				SelectedAnswer:       existingAnswer.SelectedAnswer,
-				IsCorrect:            alreadySubmittedCorrect,
-				CorrectAnswer:        correctAnswer,
-				CorrectAnswerDisplay: correctDisplay,
-				Earning:              questionEarningValue(question, alreadySubmittedCorrect),
-				AnsweredAt:           isoTime(existingAnswer.AnsweredAt),
-			},
+			Answer: feedback,
 			Session: models.SaveAnswerV2Session{
 				ID:             sessionID,
 				CurrentIndex:   currentIndex,
 				AnswersCount:   answersCount,
-				IsLastQuestion: answersCount >= lockedRecord.TotalQuestions,
+				IsLastQuestion: answersCount >= totalQuestions,
 				Status:         deriveSessionStatus(&lockedRecord, false),
 			},
+			Streak:           s.buildStreakProgress(req.UserID, priorAnswers, questionID, alreadySubmittedCorrect, now),
+			Tier:             s.buildTierProgress(req.UserID, sessionEarnedPoints(&lockedRecord, priorAnswers), 0),
 			AlreadySubmitted: true,
 		}, nil
 	}
 
-	totalQuestions := lockedRecord.TotalQuestions
+	feedback := buildAnswerFeedback(
+		question,
+		questionID,
+		selectedAnswer,
+		correctAnswer,
+		correctDisplay,
+		options,
+		isCorrect,
+		earning,
+		now,
+	)
+	feedback.QuestionIndex = currentIndex
+	feedback.TotalQuestions = totalQuestions
+
+	priorAnswers := parseStoredSessionAnswers(lockedRecord.Answers)
 	return &models.SaveAnswerV2Result{
-		Answer: models.SavedAnswerV2Feedback{
-			QuestionID:           questionID,
-			SelectedAnswer:       selectedAnswer,
-			IsCorrect:            isCorrect,
-			CorrectAnswer:        correctAnswer,
-			CorrectAnswerDisplay: correctDisplay,
-			Earning:              earning,
-			AnsweredAt:           isoTime(now),
-		},
+		Answer: feedback,
 		Session: models.SaveAnswerV2Session{
 			ID:             sessionID,
 			CurrentIndex:   currentIndex,
@@ -567,6 +815,8 @@ func (s *QuizSessionV2Service) SaveAnswer(sessionID string, req models.SaveAnswe
 			IsLastQuestion: currentIndex >= totalQuestions,
 			Status:         deriveSessionStatus(&lockedRecord, false),
 		},
+		Streak: s.buildStreakProgress(req.UserID, priorAnswers, questionID, isCorrect, now),
+		Tier:   s.buildTierProgress(req.UserID, sessionEarnedPoints(&lockedRecord, priorAnswers), earning),
 	}, nil
 }
 
@@ -784,15 +1034,17 @@ func (s *QuizSessionV2Service) GradeLiveAnswer(req models.SaveAnswerV2Request) (
 
 	// Return a result without mutating Postgres session state.
 	return &models.SaveAnswerV2Result{
-		Answer: models.SavedAnswerV2Feedback{
-			QuestionID:           questionID,
-			SelectedAnswer:       selectedAnswer,
-			IsCorrect:            isCorrect,
-			CorrectAnswer:        correctAnswer,
-			CorrectAnswerDisplay: correctDisplay,
-			Earning:              earning,
-			AnsweredAt:           isoTime(now),
-		},
+		Answer: buildAnswerFeedback(
+			question,
+			questionID,
+			selectedAnswer,
+			correctAnswer,
+			correctDisplay,
+			options,
+			isCorrect,
+			earning,
+			now,
+		),
 		Session: models.SaveAnswerV2Session{
 			ID:             "",
 			CurrentIndex:   0,

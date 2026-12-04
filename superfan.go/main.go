@@ -9,9 +9,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	sentry "github.com/getsentry/sentry-go"
 	sentrygin "github.com/getsentry/sentry-go/gin"
+	"github.com/gin-gonic/gin"
 	_ "github.com/joho/godotenv/autoload"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -322,6 +322,11 @@ func main() {
 	v2path := server.Group("/v2")
 	controllers.RegisterQuizSessionV2Routes(v2path, qs)
 	controllers.RegisterLiveQuizV2Routes(v2path, qc)
+
+	// Platform configuration routes
+	controllers.RegisterConfigRoutes(basepath)
+	controllers.RegisterConfigRoutes(apibasepath)
+	controllers.RegisterConfigRoutes(rootbasepath)
 
 	// Register REST routes for the streaming proxy (auth required — same tokens as Nest)
 	controllers.RegisterStreamRoutes(basepath)

@@ -49,15 +49,17 @@ type SaveAnswersBatchV2Request struct {
 }
 
 type SaveAnswersBatchV2Result struct {
-	SavedCount int                   `json:"savedCount"`
-	Session    SaveAnswerV2Session   `json:"session"`
+	SavedCount int                 `json:"savedCount"`
+	Session    SaveAnswerV2Session `json:"session"`
 }
 
 // SaveAnswerV2Result is returned after saving an answer.
 type SaveAnswerV2Result struct {
-	Answer           SavedAnswerV2Feedback `json:"answer"`
-	Session          SaveAnswerV2Session   `json:"session"`
-	AlreadySubmitted bool                  `json:"alreadySubmitted,omitempty"`
+	Answer           SavedAnswerV2Feedback    `json:"answer"`
+	Session          SaveAnswerV2Session      `json:"session"`
+	Streak           *SessionV2StreakProgress `json:"streak,omitempty"`
+	Tier             *SessionV2TierProgress   `json:"tier,omitempty"`
+	AlreadySubmitted bool                     `json:"alreadySubmitted,omitempty"`
 }
 
 type SavedAnswerV2Feedback struct {
@@ -66,8 +68,59 @@ type SavedAnswerV2Feedback struct {
 	IsCorrect            bool   `json:"isCorrect"`
 	CorrectAnswer        string `json:"correctAnswer"`
 	CorrectAnswerDisplay string `json:"correctAnswerDisplay"`
+	ChosenOptionID       string `json:"chosenOptionId,omitempty"`
+	CorrectOptionID      string `json:"correctOptionId,omitempty"`
+	ChosenOptionIndex    int    `json:"chosenOptionIndex"`
+	CorrectOptionIndex   int    `json:"correctOptionIndex"`
+	CorrectWord          string `json:"correctWord"`
+	CorrectMeaning       string `json:"correctMeaning,omitempty"`
+	EnglishWord          string `json:"englishWord"`
 	Earning              int    `json:"earning"`
+	PointsAwarded        int    `json:"pointsAwarded"`
+	QuestionIndex        int    `json:"questionIndex"`
+	TotalQuestions       int    `json:"totalQuestions"`
 	AnsweredAt           string `json:"answeredAt"`
+}
+
+// SessionV2StreakProgress reports the streak state after a correct answer.
+type SessionV2StreakProgress struct {
+	Days                int  `json:"days"`
+	IsFirstCorrectToday bool `json:"isFirstCorrectToday"`
+}
+
+// SessionV2TierProgress reports Dúdú tier state including this answer's points.
+type SessionV2TierProgress struct {
+	Current        string  `json:"current"`
+	Next           string  `json:"next,omitempty"`
+	LifetimePoints int     `json:"lifetimePoints"`
+	PointsToNext   int     `json:"pointsToNext"`
+	PercentToNext  float64 `json:"percentToNext"`
+	JustCrossed    bool    `json:"justCrossed"`
+}
+
+// SessionV2SummaryResult is returned by GET /v2/quiz/sessions/:sessionId/summary.
+type SessionV2SummaryResult struct {
+	Correct          int                      `json:"correct"`
+	Total            int                      `json:"total"`
+	AccuracyPercent  int                      `json:"accuracyPercent"`
+	TimeTakenSeconds int                      `json:"timeTakenSeconds"`
+	Points           SessionV2PointsBreakdown `json:"points"`
+	TotalNaira       float64                  `json:"totalNaira"`
+	StreakDays       int                      `json:"streakDays"`
+}
+
+type SessionV2PointsBreakdown struct {
+	BaseScore        int `json:"baseScore"`
+	AccuracyBonus    int `json:"accuracyBonus"`
+	SpeedBonus       int `json:"speedBonus"`
+	StreakMultiplier int `json:"streakMultiplier"`
+	AdBonuses        int `json:"adBonuses"`
+	TotalPoints      int `json:"totalPoints"`
+}
+
+// ConversionRate is returned by GET /config/conversion-rate.
+type ConversionRate struct {
+	PointsPerNaira int `json:"pointsPerNaira"`
 }
 
 type SaveAnswerV2Session struct {
@@ -119,18 +172,19 @@ type SessionV2 struct {
 
 // SessionV2Question is the client-facing question shape.
 type SessionV2Question struct {
-	ID            string   `json:"id"`
-	Text          string   `json:"text"`
-	Options       []string `json:"options"`
-	Level         string   `json:"level"`
-	Subject       string   `json:"subject"`
-	Language      string   `json:"language"`
-	Earning       int      `json:"earning"`
-	Images        []string `json:"images"`
-	Videos        []string `json:"videos"`
-	ImageLink     []string `json:"imageLink,omitempty"`
-	VideoLink     []string `json:"videoLink,omitempty"`
-	InputRequired bool     `json:"inputRequired"`
+	ID             string   `json:"id"`
+	Text           string   `json:"text"`
+	Options        []string `json:"options"`
+	Level          string   `json:"level"`
+	Subject        string   `json:"subject"`
+	Language       string   `json:"language"`
+	Earning        int      `json:"earning"`
+	Images         []string `json:"images"`
+	Videos         []string `json:"videos"`
+	ImageLink      []string `json:"imageLink,omitempty"`
+	VideoLink      []string `json:"videoLink,omitempty"`
+	EnglishMeaning string   `json:"englishMeaning,omitempty"`
+	InputRequired  bool     `json:"inputRequired"`
 }
 
 // SessionV2Answer is a saved answer on the session.

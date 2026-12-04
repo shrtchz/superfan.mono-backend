@@ -81,18 +81,19 @@ func mapStoredQuestion(item map[string]interface{}) models.SessionV2Question {
 	}
 
 	return models.SessionV2Question{
-		ID:            id,
-		Text:          stringField(item, "question"),
-		Options:       options,
-		Level:         level,
-		Subject:       strings.TrimSpace(stringField(item, "subject")),
-		Language:      strings.TrimSpace(stringField(item, "testQuiz")),
-		Earning:       earning,
-		Images:        images,
-		Videos:        videos,
-		ImageLink:     images,
-		VideoLink:     videos,
-		InputRequired: level == "basic" && len(options) == 0,
+		ID:             id,
+		Text:           stringField(item, "question"),
+		Options:        options,
+		Level:          level,
+		Subject:        strings.TrimSpace(stringField(item, "subject")),
+		Language:       strings.TrimSpace(stringField(item, "testQuiz")),
+		Earning:        earning,
+		Images:         images,
+		Videos:         videos,
+		ImageLink:      images,
+		VideoLink:      videos,
+		EnglishMeaning: questionEnglishMeaning(item),
+		InputRequired:  level == "basic" && len(options) == 0,
 	}
 }
 
