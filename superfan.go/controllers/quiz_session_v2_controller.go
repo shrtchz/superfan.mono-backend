@@ -164,9 +164,45 @@ func (c *QuizSessionV2Controller) SaveAnswer(ctx *gin.Context) {
 	}
 
 	utils.Success(ctx, http.StatusOK, "Answer saved", gin.H{
-		"answer":  result.Answer,
-		"session": result.Session,
+		"answer":           result.Answer,
+		"session":          result.Session,
+		"streak":           result.Streak,
+		"tier":             result.Tier,
+		"alreadySubmitted": result.AlreadySubmitted,
 	})
+}
+
+// GetSummary handles GET /v2/quiz/sessions/:sessionId/summary.
+func (c *QuizSessionV2Controller) GetSummary(ctx *gin.Context) {
+	sessionID := strings.TrimSpace(ctx.Param("sessionId"))
+	var userID int
+	if strings.TrimSpace(ctx.Query("userId")) == "" {
+		if authUserID := ctx.GetInt(middleware.ContextUserIDKey); authUserID > 0 {
+			userID = authUserID
+		}
+	}
+	if userID <= 0 {
+		var err error
+		userID, err = parseRequiredUserID(ctx.Query("userId"))
+		if err != nil {
+			utils.SendError(ctx, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+			return
+		}
+	}
+	var allowed bool
+	userID, allowed = authorizeSessionUserID(ctx, userID)
+	if !allowed {
+		utils.SendError(ctx, http.StatusForbidden, "FORBIDDEN", "Cannot access another user's quiz summary")
+		return
+	}
+
+	summary, err := c.service.GetSummary(sessionID, userID)
+	if err != nil {
+		sendServiceError(ctx, err)
+		return
+	}
+
+	utils.Success(ctx, http.StatusOK, "Quiz summary fetched", summary)
 }
 
 // SaveAnswersBatch handles PATCH /v2/quiz/sessions/:sessionId/answers/batch.
@@ -305,6 +341,7 @@ func RegisterQuizSessionV2Routes(rg *gin.RouterGroup, quizService services.QuizS
 	{
 		sessions.POST("", controller.CreateSession)
 		sessions.GET("/:sessionId", controller.GetSession)
+		sessions.GET("/:sessionId/summary", controller.GetSummary)
 		sessions.PATCH("/:sessionId/begin", controller.BeginSession)
 		sessions.PATCH("/:sessionId/answers", controller.SaveAnswer)
 		sessions.PATCH("/:sessionId/answers/batch", controller.SaveAnswersBatch)

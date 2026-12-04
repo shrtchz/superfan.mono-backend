@@ -18,10 +18,14 @@ import (
 
 type LedgerController struct {
 	ledgerService services.LedgerService
+	checkRunner   *services.LedgerCheckRunner
 }
 
 func NewLedgerController(ls services.LedgerService) *LedgerController {
-	return &LedgerController{ledgerService: ls}
+	return &LedgerController{
+		ledgerService: ls,
+		checkRunner:   services.NewLedgerCheckRunner(ls),
+	}
 }
 
 func resolveLedgerActor(c *gin.Context, fallback string) (string, error) {
@@ -64,6 +68,8 @@ func RegisterLedgerRoutes(router *gin.RouterGroup, lc *LedgerController) {
 	{
 		ledgerGroup.GET("", lc.GetLedgerEntries)
 		ledgerGroup.GET("/summary", lc.GetLedgerSummary)
+		ledgerGroup.GET("/status", lc.GetCheckStatus)
+		ledgerGroup.POST("/checks/run", lc.RunLedgerCheck)
 		ledgerGroup.GET("/reconciliation", lc.GetLatestReconciliation)
 		ledgerGroup.POST("/reconciliation/run", lc.GetReconciliation)
 		ledgerGroup.GET("/approvals", lc.GetLedgerApprovals)
@@ -539,6 +545,30 @@ func (lc *LedgerController) GetReconciliation(c *gin.Context) {
 	}
 
 	utils.Success(c, http.StatusOK, "Ledger reconciliation completed", report)
+}
+
+// GetCheckStatus handles GET /admin/ledger/status.
+func (lc *LedgerController) GetCheckStatus(c *gin.Context) {
+	utils.Success(c, http.StatusOK, "Ledger check status fetched", lc.checkRunner.Status(c.Request.Context()))
+}
+
+// RunLedgerCheck handles POST /admin/ledger/checks/run.
+func (lc *LedgerController) RunLedgerCheck(c *gin.Context) {
+	jobID, err := lc.checkRunner.StartManualCheck()
+	if err != nil {
+		var dataErr *utils.AppErrorWithData
+		if errors.As(err, &dataErr) {
+			utils.SendErrorWithData(c, dataErr.Status, dataErr.Code, dataErr.Message, dataErr.Data)
+			return
+		}
+		utils.SendError(c, http.StatusInternalServerError, "LEDGER_CHECK_ERROR", "Failed to start ledger check")
+		return
+	}
+
+	utils.Success(c, http.StatusAccepted, "Ledger check started", gin.H{
+		"jobId":       jobID,
+		"checkStatus": "running",
+	})
 }
 
 func (lc *LedgerController) GetLatestReconciliation(c *gin.Context) {

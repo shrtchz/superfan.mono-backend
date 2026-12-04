@@ -326,6 +326,11 @@ func main() {
 	controllers.RegisterQuizSessionV2Routes(v2path, qs)
 	controllers.RegisterLiveQuizV2Routes(v2path, qc)
 
+	// Platform configuration routes
+	controllers.RegisterConfigRoutes(basepath)
+	controllers.RegisterConfigRoutes(apibasepath)
+	controllers.RegisterConfigRoutes(rootbasepath)
+
 	// Register REST routes for the streaming proxy (auth required — same tokens as Nest)
 	controllers.RegisterStreamRoutes(basepath)
 
