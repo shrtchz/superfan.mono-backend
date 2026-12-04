@@ -64,7 +64,8 @@ func RegisterLedgerRoutes(router *gin.RouterGroup, lc *LedgerController) {
 	{
 		ledgerGroup.GET("", lc.GetLedgerEntries)
 		ledgerGroup.GET("/summary", lc.GetLedgerSummary)
-		ledgerGroup.GET("/reconciliation", lc.GetReconciliation)
+		ledgerGroup.GET("/reconciliation", lc.GetLatestReconciliation)
+		ledgerGroup.POST("/reconciliation/run", lc.GetReconciliation)
 		ledgerGroup.GET("/approvals", lc.GetLedgerApprovals)
 		ledgerGroup.POST("/approvals", lc.CreateLedgerApproval)
 		ledgerGroup.POST("/approvals/:id/approve", lc.ApproveLedgerApproval)
@@ -538,6 +539,17 @@ func (lc *LedgerController) GetReconciliation(c *gin.Context) {
 	}
 
 	utils.Success(c, http.StatusOK, "Ledger reconciliation completed", report)
+}
+
+func (lc *LedgerController) GetLatestReconciliation(c *gin.Context) {
+	report, err := lc.ledgerService.GetLatestReconciliation(c.Request.Context())
+	if err != nil {
+		log.Printf("[LEDGER_ERROR] GetLatestReconciliation failed: %v", err)
+		utils.SendError(c, http.StatusInternalServerError, "RECONCILIATION_ERROR", "Failed to fetch latest ledger reconciliation")
+		return
+	}
+
+	utils.Success(c, http.StatusOK, "Latest ledger reconciliation retrieved", report)
 }
 
 // BroadcastLedgerUpdate is a helper to broadcast new transactions to the admin dashboard via WebSockets.

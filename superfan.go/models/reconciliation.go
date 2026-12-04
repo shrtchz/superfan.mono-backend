@@ -78,3 +78,25 @@ type ProviderReportPull struct {
 func (ProviderReportPull) TableName() string {
 	return "ProviderReportPull"
 }
+
+// LedgerReconciliationCheck stores the latest wallet-to-ledger check result.
+type LedgerReconciliationCheck struct {
+	CheckKey            string    `gorm:"column:checkKey;primaryKey" json:"checkKey"`
+	TotalDebits         float64   `gorm:"column:totalDebits" json:"totalDebits"`
+	TotalCredits        float64   `gorm:"column:totalCredits" json:"totalCredits"`
+	TrialBalanceDiff    float64   `gorm:"column:trialBalanceDiff" json:"trialBalanceDiff"`
+	JournalBalanced     bool      `gorm:"column:journalBalanced" json:"journalBalanced"`
+	WalletCheckingTotal float64   `gorm:"column:walletCheckingTotal" json:"walletCheckingTotal"`
+	LedgerCheckingLiab  float64   `gorm:"column:ledgerCheckingLiab" json:"ledgerCheckingLiab"`
+	CheckingDiff        float64   `gorm:"column:checkingDiff" json:"checkingDiff"`
+	WalletSavingsTotal  float64   `gorm:"column:walletSavingsTotal" json:"walletSavingsTotal"`
+	LedgerSavingsLiab   float64   `gorm:"column:ledgerSavingsLiab" json:"ledgerSavingsLiab"`
+	SavingsDiff         float64   `gorm:"column:savingsDiff" json:"savingsDiff"`
+	IsReconciled        bool      `gorm:"column:isReconciled" json:"isReconciled"`
+	CheckedAt           time.Time `gorm:"column:checkedAt;not null" json:"checkedAt"`
+	UpdatedAt           time.Time `gorm:"column:updatedAt" json:"updatedAt"`
+}
+
+func (LedgerReconciliationCheck) TableName() string {
+	return "LedgerReconciliationCheck"
+}
