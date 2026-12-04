@@ -37,6 +37,22 @@ type SaveAnswerV2Request struct {
 	SelectedAnswer string `json:"selectedAnswer" binding:"required"`
 }
 
+type SaveAnswerBatchItem struct {
+	QuestionID     string `json:"questionId" binding:"required"`
+	SelectedAnswer string `json:"selectedAnswer" binding:"required"`
+}
+
+// SaveAnswersBatchV2Request is the body for PATCH /v2/quiz/sessions/:sessionId/answers/batch.
+type SaveAnswersBatchV2Request struct {
+	UserID  int                   `json:"userId" binding:"required,min=1"`
+	Answers []SaveAnswerBatchItem `json:"answers" binding:"required,min=1,dive"`
+}
+
+type SaveAnswersBatchV2Result struct {
+	SavedCount int                   `json:"savedCount"`
+	Session    SaveAnswerV2Session   `json:"session"`
+}
+
 // SaveAnswerV2Result is returned after saving an answer.
 type SaveAnswerV2Result struct {
 	Answer           SavedAnswerV2Feedback `json:"answer"`
