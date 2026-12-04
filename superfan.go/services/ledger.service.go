@@ -11,6 +11,7 @@ import (
 	"quiz.superfan.com/apis/models"
 	"quiz.superfan.com/apis/services/accounting"
 
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm"
 )
 
@@ -18,6 +19,8 @@ type LedgerService interface {
 	GetLedgerEntries(page, limit int, filters map[string]interface{}, search string) ([]models.WalletTransaction, int64, *models.LedgerSummary, error)
 	GetLedgerSummary(filters map[string]interface{}, search string) (*models.LedgerSummary, error)
 	GetReconciliation(ctx context.Context) (*accounting.ReconciliationReport, error)
+	GetLatestReconciliation(ctx context.Context) (*accounting.ReconciliationReport, error)
+	RunScheduledReconciliation(ctx context.Context) (bool, error)
 	CreateLedgerApproval(input CreateLedgerApprovalInput) (*models.LedgerApproval, error)
 	ListLedgerApprovals(page, limit int, status, search string) ([]models.LedgerApproval, int64, error)
 	ApproveLedgerApproval(id uint, reviewer, note string) (*models.LedgerApproval, error)
@@ -53,6 +56,7 @@ func NewLedgerService(db *gorm.DB) LedgerService {
 			&models.LedgerPeriodClose{},
 			&models.BankStatementProfile{},
 			&models.ProviderReportPull{},
+			&models.LedgerReconciliationCheck{},
 		); err != nil {
 			log.Printf("[LEDGER] auto-migrate failed: %v", err)
 		}
@@ -412,7 +416,98 @@ func derefStr(p *string) string {
 }
 
 func (s *ledgerServiceImpl) GetReconciliation(ctx context.Context) (*accounting.ReconciliationReport, error) {
-	return accounting.ReconcileWalletsAndLedger(ctx, s.db)
+	report, _, err := s.runReconciliation(ctx, false)
+	return report, err
+}
+
+func (s *ledgerServiceImpl) GetLatestReconciliation(ctx context.Context) (*accounting.ReconciliationReport, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database connection is not initialised (DATABASE_URL may not be set)")
+	}
+
+	var stored models.LedgerReconciliationCheck
+	err := s.db.WithContext(ctx).Where(`"checkKey" = ?`, "latest").First(&stored).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load latest ledger reconciliation: %w", err)
+	}
+
+	return &accounting.ReconciliationReport{
+		TotalDebits:         stored.TotalDebits,
+		TotalCredits:        stored.TotalCredits,
+		TrialBalanceDiff:    stored.TrialBalanceDiff,
+		JournalBalanced:     stored.JournalBalanced,
+		WalletCheckingTotal: stored.WalletCheckingTotal,
+		LedgerCheckingLiab:  stored.LedgerCheckingLiab,
+		CheckingDiff:        stored.CheckingDiff,
+		WalletSavingsTotal:  stored.WalletSavingsTotal,
+		LedgerSavingsLiab:   stored.LedgerSavingsLiab,
+		SavingsDiff:         stored.SavingsDiff,
+		IsReconciled:        stored.IsReconciled,
+		CheckedAt:           stored.CheckedAt,
+	}, nil
+}
+
+func (s *ledgerServiceImpl) RunScheduledReconciliation(ctx context.Context) (bool, error) {
+	_, acquired, err := s.runReconciliation(ctx, true)
+	return acquired, err
+}
+
+func (s *ledgerServiceImpl) runReconciliation(ctx context.Context, scheduled bool) (*accounting.ReconciliationReport, bool, error) {
+	if s.db == nil {
+		return nil, false, fmt.Errorf("database connection is not initialised (DATABASE_URL may not be set)")
+	}
+
+	var report *accounting.ReconciliationReport
+	acquired := true
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if scheduled {
+			if err := tx.Raw("SELECT pg_try_advisory_xact_lock(?)", ledgerReconciliationAdvisoryLockID).Scan(&acquired).Error; err != nil {
+				return fmt.Errorf("acquire ledger reconciliation schedule lock: %w", err)
+			}
+			if !acquired {
+				return nil
+			}
+		}
+
+		var err error
+		report, err = accounting.ReconcileWalletsAndLedger(ctx, tx)
+		if err != nil {
+			return err
+		}
+
+		record := models.LedgerReconciliationCheck{
+			CheckKey:            "latest",
+			TotalDebits:         report.TotalDebits,
+			TotalCredits:        report.TotalCredits,
+			TrialBalanceDiff:    report.TrialBalanceDiff,
+			JournalBalanced:     report.JournalBalanced,
+			WalletCheckingTotal: report.WalletCheckingTotal,
+			LedgerCheckingLiab:  report.LedgerCheckingLiab,
+			CheckingDiff:        report.CheckingDiff,
+			WalletSavingsTotal:  report.WalletSavingsTotal,
+			LedgerSavingsLiab:   report.LedgerSavingsLiab,
+			SavingsDiff:         report.SavingsDiff,
+			IsReconciled:        report.IsReconciled,
+			CheckedAt:           report.CheckedAt,
+			UpdatedAt:           report.CheckedAt,
+		}
+		return tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "checkKey"}},
+			DoUpdates: clause.AssignmentColumns([]string{
+				"totalDebits", "totalCredits", "trialBalanceDiff", "journalBalanced",
+				"walletCheckingTotal", "ledgerCheckingLiab", "checkingDiff",
+				"walletSavingsTotal", "ledgerSavingsLiab", "savingsDiff",
+				"isReconciled", "checkedAt", "updatedAt",
+			}),
+		}).Create(&record).Error
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("run and persist ledger reconciliation: %w", err)
+	}
+	return report, acquired, nil
 }
 
 func (s *ledgerServiceImpl) GetLedgerSummary(filters map[string]interface{}, search string) (*models.LedgerSummary, error) {
