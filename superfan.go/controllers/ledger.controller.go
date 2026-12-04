@@ -240,9 +240,9 @@ type resolveReconciliationRequest struct {
 }
 
 type importReconciliationRequest struct {
-	SourceType string                              `json:"sourceType"`
-	Source     string                              `json:"source"`
-	ImportedBy string                              `json:"importedBy"`
+	SourceType string                             `json:"sourceType"`
+	Source     string                             `json:"source"`
+	ImportedBy string                             `json:"importedBy"`
 	Rows       []services.ReconciliationImportRow `json:"rows"`
 }
 
