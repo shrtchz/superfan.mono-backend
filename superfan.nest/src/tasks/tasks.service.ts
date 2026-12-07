@@ -51,6 +51,8 @@ export class TaskService {
         firstName: true,
         lastName: true,
         username: true,
+        profilePicture: true,
+        profileThumb: true,
       },
     });
 
@@ -138,6 +140,13 @@ export class TaskService {
         'New Task Assigned',
         `${assignerName} assigned you a task: "${create_task.title}"`,
         this.buildTaskNotificationType('task_assigned', create_task.priority),
+        undefined,
+        undefined,
+        {
+          sender_id: assigner.id,
+          photo_url: assigner.profilePicture ?? null,
+          thumb_url: assigner.profileThumb ?? null,
+        },
       );
     } catch (err) {
       console.error('[TaskService] Failed to create task assignment notification:', err);
@@ -164,6 +173,8 @@ export class TaskService {
           firstName: true,
           lastName: true,
           username: true,
+          profilePicture: true,
+          profileThumb: true,
         },
       }),
       prisma.user.findUnique({
@@ -250,6 +261,13 @@ export class TaskService {
         'New Admin Memo',
         `${senderName} sent you a memo: "${title}"`,
         this.buildTaskNotificationType('admin_memo', create_task.priority),
+        undefined,
+        undefined,
+        {
+          sender_id: sender.id,
+          photo_url: sender.profilePicture ?? null,
+          thumb_url: sender.profileThumb ?? null,
+        },
       );
     } catch (err) {
       console.error('[TaskService] Failed to create admin memo notification:', err);
@@ -311,6 +329,9 @@ export class TaskService {
             lastName: sender.lastName,
             username: sender.username,
             profilePicture: sender.profilePicture ?? null,
+            profileThumb: sender.profileThumb ?? null,
+            photo_url: sender.profilePicture ?? null,
+            thumb_url: sender.profileThumb ?? null,
           }
         : null,
       senderName,
@@ -359,6 +380,13 @@ export class TaskService {
             `${senderFirstName} replied on ${subjectLabel} "${taskTitle}"`,
             preview,
             notifType,
+            undefined,
+            undefined,
+            {
+              sender_id: sender?.id ?? data.senderId,
+              photo_url: sender?.profilePicture ?? null,
+              thumb_url: sender?.profileThumb ?? null,
+            },
           );
         }
       }
@@ -457,6 +485,9 @@ export class TaskService {
                 lastName: sender.lastName,
                 username: sender.username,
                 profilePicture: sender.profilePicture ?? null,
+                profileThumb: sender.profileThumb ?? null,
+                photo_url: sender.profilePicture ?? null,
+                thumb_url: sender.profileThumb ?? null,
               }
             : null,
           senderName,

@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
 import * as crypto from 'crypto';
@@ -231,7 +236,19 @@ export class ImageService {
   /**
    * Uploads an Express.Multer.File to Cloudinary.
    */
-  async uploadFile(file: Express.Multer.File, folderOrType?: string): Promise<string> {
+  async uploadFile(
+    file: Express.Multer.File,
+    folderOrType?: string,
+  ): Promise<string> {
+    const uploaded = await this.uploadFileWithDetails(file, folderOrType);
+    return uploaded.url;
+  }
+
+  async uploadFileWithDetails(
+    file: Express.Multer.File,
+    folderOrType?: string,
+    publicId?: string,
+  ): Promise<{ url: string; publicId: string }> {
     if (!file || !file.buffer) {
       throw new BadRequestException('No file provided for upload');
     }
@@ -268,6 +285,7 @@ export class ImageService {
     const signParams: Record<string, string | number> = {
       folder,
       timestamp,
+      ...(publicId ? { public_id: publicId } : {}),
     };
 
     const signature = this.generateSignature(signParams, this.apiSecret);
@@ -281,6 +299,9 @@ export class ImageService {
     formData.append('api_key', this.apiKey);
     formData.append('timestamp', timestamp.toString());
     formData.append('folder', folder);
+    if (publicId) {
+      formData.append('public_id', publicId);
+    }
     formData.append('signature', signature);
 
     const uploadEndpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(this.cloudName)}/auto/upload`;
@@ -299,12 +320,12 @@ export class ImageService {
       }
 
       const finalUrl = response.data.secure_url || response.data.url;
-      if (!finalUrl) {
-        throw new Error('Cloudinary response did not contain a secure_url');
+      if (!finalUrl || !response.data.public_id) {
+        throw new Error('Cloudinary response did not contain an image URL and public ID');
       }
 
       this.logger.log(`File uploaded to Cloudinary: ${finalUrl} (folder: ${folder})`);
-      return finalUrl;
+      return { url: finalUrl, publicId: response.data.public_id };
     } catch (error: any) {
       const errMsg =
         error?.response?.data?.error?.message ||
@@ -313,6 +334,75 @@ export class ImageService {
         'Failed to upload media to Cloudinary';
       this.logger.error(`Cloudinary upload failed: ${errMsg}`, error?.stack);
       throw new BadRequestException(`Cloudinary upload failed: ${errMsg}`);
+    }
+  }
+
+  getPublicIdFromUrl(fileUrl?: string | null): string | null {
+    if (!fileUrl || !this.cloudName) return null;
+
+    try {
+      const parsed = new URL(fileUrl);
+      if (parsed.hostname !== 'res.cloudinary.com') return null;
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      if (
+        segments[0] !== this.cloudName ||
+        segments[1] !== 'image' ||
+        segments[2] !== 'upload'
+      ) {
+        return null;
+      }
+
+      const versionIndex = segments.findIndex((segment) => /^v\d+$/.test(segment));
+      if (versionIndex < 0) return null;
+      const publicId = decodeURIComponent(
+        segments.slice(versionIndex + 1).join('/'),
+      ).replace(/\.[^/.]+$/, '');
+      return publicId.startsWith('site_assets/profile/')
+        ? publicId
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async deleteFileByPublicId(publicId: string): Promise<void> {
+    if (!this.isConfigured) {
+      this.initCloudinary();
+    }
+    if (!this.cloudName || !this.apiKey || !this.apiSecret) {
+      throw new InternalServerErrorException(
+        'Cloudinary credentials are not configured on the server.',
+      );
+    }
+
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signature = this.generateSignature(
+      { public_id: publicId, timestamp },
+      this.apiSecret,
+    );
+    const formData = new FormData();
+    formData.append('public_id', publicId);
+    formData.append('api_key', this.apiKey);
+    formData.append('timestamp', timestamp.toString());
+    formData.append('signature', signature);
+    const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(this.cloudName)}/image/destroy`;
+
+    try {
+      const response = await axios.post<{ result?: string }>(endpoint, formData, {
+        timeout: 30000,
+      });
+      if (response.data?.result !== 'ok' && response.data?.result !== 'not found') {
+        throw new Error('Cloudinary did not confirm image deletion');
+      }
+    } catch (error: any) {
+      const message =
+        error?.response?.data?.error?.message ||
+        error?.message ||
+        'Cloudinary image deletion failed';
+      this.logger.error(`Cloudinary delete failed: ${message}`, error?.stack);
+      throw new InternalServerErrorException(
+        'Failed to remove the previous profile photo from storage.',
+      );
     }
   }
 

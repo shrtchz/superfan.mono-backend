@@ -403,6 +403,9 @@ describe('TaskService', () => {
         lastName: 'Admin',
         username: 'superadmin1',
         profilePicture: null,
+        profileThumb: null,
+        photo_url: null,
+        thumb_url: null,
       });
       expect(gateway.server?.to).toHaveBeenCalledWith('task-10');
     });

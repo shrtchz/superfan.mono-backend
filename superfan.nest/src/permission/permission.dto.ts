@@ -28,6 +28,15 @@ export class RemovePermissionsToSubAdminDto {
   permissionIds: number[];
 }
 
+export class UpdateSubAdminPermissionsDto {
+  @IsInt()
+  subAdminId: number;
+
+  @IsArray()
+  @IsInt({ each: true })
+  permissionIds: number[];
+}
+
 export class GetRolePermissionsDto {
   @IsString()
   roleName: string;

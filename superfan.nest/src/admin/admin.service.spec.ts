@@ -6,6 +6,7 @@ import { MailService } from '../mail/mail.service';
 import { TaskService } from '../tasks/tasks.service';
 import { PointsConversionUtil } from '../common/utils/points-conversion.util';
 import { prisma } from '../prisma/prisma';
+import { AdminAccessChangeService } from '../notification/admin-access-change.service';
 
 // Mock dependencies
 jest.mock('../prisma/prisma', () => ({
@@ -93,6 +94,10 @@ describe('AdminService - inviteAdmin & access levels', () => {
       clerkService as ClerkService,
       taskService as TaskService,
       pointsConversionUtil as PointsConversionUtil,
+      {
+        record: jest.fn().mockResolvedValue([]),
+        publish: jest.fn().mockResolvedValue(undefined),
+      } as unknown as AdminAccessChangeService,
     );
   });
 
@@ -490,7 +495,10 @@ describe('AdminService - inviteAdmin & access levels', () => {
         },
         admin: { create: jest.fn() },
         subAdmin: { create: jest.fn().mockResolvedValue({ id: 99 }) },
-        subAdminPermission: { updateMany: jest.fn().mockResolvedValue({ count: 2 }) },
+        subAdminPermission: {
+          findMany: jest.fn().mockResolvedValue([{ permissionId: 1 }]),
+          updateMany: jest.fn().mockResolvedValue({ count: 2 }),
+        },
       };
       (prisma.$transaction as jest.Mock).mockImplementation(async (cb) => cb(txMock));
 

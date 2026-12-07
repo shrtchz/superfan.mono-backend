@@ -6,7 +6,9 @@ import { MailModule } from "../mail/mail.module";
 import { TaskModule } from "../tasks/tasks.module";
 import { VersusModule } from "../versus/versus.module";
 import { WalletModule } from "../wallet/wallet.module";
+import { ImageModule } from "../image/image.module";
 import { AdminController } from "./admin.controller";
+import { AdminProfileService } from "./admin-profile.service";
 import { AdminService } from "./admin.service";
 
 @Module({
@@ -18,8 +20,9 @@ import { AdminService } from "./admin.service";
         TaskModule,
         VersusModule,
         WalletModule,
+        ImageModule,
     ],
     controllers: [AdminController],
-    providers: [AdminService]
+    providers: [AdminService, AdminProfileService]
 })
 export class AdminModule {}

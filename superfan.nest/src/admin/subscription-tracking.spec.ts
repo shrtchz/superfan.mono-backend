@@ -8,6 +8,7 @@ import { MailService } from '../mail/mail.service';
 import { TaskService } from '../tasks/tasks.service';
 import { PointsConversionUtil } from '../common/utils/points-conversion.util';
 import { prisma } from '../prisma/prisma';
+import { AdminAccessChangeService } from '../notification/admin-access-change.service';
 
 // Mock dependencies
 jest.mock('../prisma/prisma', () => ({
@@ -67,6 +68,7 @@ describe('Subscription Visibility & Tracking Suite', () => {
       clerkService,
       taskService,
       pointsConversionUtil,
+      {} as AdminAccessChangeService,
     );
 
     analyticsService = new (AnalyticsService as any)({} as any);
