@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Req, UseGuards } from '@nestjs/common';
-import { Public, Roles } from '../common/decorators';
+import { Roles } from '../common/decorators';
 import { Role } from '../common/enums/role.enum';
 import { ApiRoutes } from '../common/enums/routes.enum';
 import { RoleGuard } from '../common/guards/roles.guard';
