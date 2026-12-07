@@ -384,6 +384,60 @@ export class AdminService {
     }
   }
 
+  /**
+   * Filters active (non-expired) invites to exclude emails that already belong to an admin
+   * (either superadmin or subadmin). Shared by fetchSubAdminInvites() and getPendingInviteCount()
+   * so the list and count never diverge.
+   */
+  private async filterUnregisteredInvites<T extends { email: string | null }>(
+    invites: T[],
+  ): Promise<T[]> {
+    const uniqueEmails = Array.from(
+      new Set(
+        invites
+          .map((inv) => (inv.email || '').trim())
+          .filter(Boolean),
+      ),
+    );
+
+    if (uniqueEmails.length === 0) {
+      return [];
+    }
+
+    const existingUsers = await prisma.user.findMany({
+      where: {
+        OR: uniqueEmails.map((email) => ({
+          email: { equals: email, mode: 'insensitive' },
+        })),
+      },
+      select: {
+        email: true,
+        roleName: true,
+        admin: { select: { id: true } },
+        subAdmin: { select: { id: true } },
+      },
+    });
+
+    const acceptedAdminEmails = new Set(
+      existingUsers
+        .filter((u) => {
+          const role = String(u.roleName || '').trim().toLowerCase();
+          return (
+            role === 'superadmin' ||
+            role === 'subadmin' ||
+            Boolean(u.admin) ||
+            Boolean(u.subAdmin)
+          );
+        })
+        .map((u) => (u.email || '').toLowerCase().trim())
+        .filter(Boolean),
+    );
+
+    return invites.filter(
+      (inv) => !acceptedAdminEmails.has((inv.email || '').toLowerCase().trim()),
+    );
+  }
+
   // fetch all sub-admin invites.
   async fetchSubAdminInvites(): Promise<any> {
     try {
@@ -405,9 +459,11 @@ export class AdminService {
         },
       });
 
+      const pendingInvites = await this.filterUnregisteredInvites(invites);
+
       return {
         message: 'invites fetched successfully',
-        data: invites,
+        data: pendingInvites,
       };
     } catch (error) {
       throw failureResponse(error);
@@ -1452,30 +1508,19 @@ export class AdminService {
     const startOfToday = new Date(now);
     startOfToday.setHours(0, 0, 0, 0);
 
-    const [users, activeInvites] = await Promise.all([
-      prisma.user.findMany({
-        select: { email: true },
-      }),
-      prisma.subAdminInvite.findMany({
-        where: {
-          expiresAt: { gt: now },
-        },
-        select: {
-          id: true,
-          email: true,
-          createdAt: true,
-          expiresAt: true,
-        },
-      }),
-    ]);
+    const activeInvites = await prisma.subAdminInvite.findMany({
+      where: {
+        expiresAt: { gt: now },
+      },
+      select: {
+        id: true,
+        email: true,
+        createdAt: true,
+        expiresAt: true,
+      },
+    });
 
-    const registeredEmails = new Set(
-      users.map((u) => (u.email || '').toLowerCase().trim()).filter(Boolean),
-    );
-
-    const pendingInvites = activeInvites.filter(
-      (inv) => !registeredEmails.has((inv.email || '').toLowerCase().trim()),
-    );
+    const pendingInvites = await this.filterUnregisteredInvites(activeInvites);
 
     const total = pendingInvites.length;
     const today = pendingInvites.filter((inv) => inv.createdAt >= startOfToday).length;
