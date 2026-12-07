@@ -5,6 +5,7 @@ import {
   Param,
   ParseIntPipe,
   Post,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { Roles } from '../common/decorators';
@@ -18,6 +19,7 @@ import {
   AssignPermissionsToSubAdminDto,
   GetRolePermissionsDto,
   RemovePermissionsToSubAdminDto,
+  UpdateSubAdminPermissionsDto,
 } from './permission.dto';
 import { PermissionService } from './permission.service';
 
@@ -39,8 +41,12 @@ export class PermissionController {
   async assignPermissions(
     @Body()
     dto: AssignPermissionsToSubAdminDto,
+    @Req() req: any,
   ) {
-    return this.permissionService.assignPermissionsToSubAdmin(dto);
+    return this.permissionService.assignPermissionsToSubAdmin(
+      dto,
+      Number(req.user?.id),
+    );
   }
 
   @Post('remove')
@@ -48,8 +54,24 @@ export class PermissionController {
   async removePermissions(
     @Body()
     dto: RemovePermissionsToSubAdminDto,
+    @Req() req: any,
   ) {
-    return this.permissionService.removePermissionsFromSubAdmin(dto);
+    return this.permissionService.removePermissionsFromSubAdmin(
+      dto,
+      Number(req.user?.id),
+    );
+  }
+
+  @Post('update')
+  @Permissions('manage_admins')
+  async updatePermissions(
+    @Body() dto: UpdateSubAdminPermissionsDto,
+    @Req() req: any,
+  ) {
+    return this.permissionService.updateSubAdminPermissions(
+      dto,
+      Number(req.user?.id),
+    );
   }
 
   @Get('role/:roleName')

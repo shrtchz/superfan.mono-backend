@@ -15,6 +15,7 @@ import { MailService } from '../mail/mail.service';
 import { prisma } from '../prisma/prisma';
 import { TaskService } from "../tasks/tasks.service";
 import { SubAdminDto } from '../user/dto/auth.dto';
+import { AdminAccessChangeService } from '../notification/admin-access-change.service';
 
 // ─── Canonical permission sets ──────────────────────────────────────────────
 
@@ -69,6 +70,7 @@ export class AdminService {
     private clerkService: ClerkService,
     private taskService: TaskService,
     private pointsConversionUtil: PointsConversionUtil,
+    private readonly accessChangeService: AdminAccessChangeService,
   ) {}
 
   getPointsConversionRate(category: 'quiz' | 'ads' = 'quiz') {
@@ -785,7 +787,7 @@ export class AdminService {
           .catch(() => undefined);
       }
 
-      const updatedUser = await prisma.$transaction(async (tx) => {
+      const promotion = await prisma.$transaction(async (tx) => {
         const activeInvite = await tx.subAdminInvite.findFirst({
           where: { id: invite.id },
         });
@@ -812,6 +814,11 @@ export class AdminService {
           },
         });
 
+        const invitePermissionRows = await tx.subAdminPermission.findMany({
+          where: { inviteId: invite.id },
+          select: { permissionId: true },
+        });
+
         if (effectiveRoleName === 'superadmin') {
           await tx.admin.create({
             data: {
@@ -833,30 +840,66 @@ export class AdminService {
           });
         }
 
+        const changedBy = invite.invitedById
+          ? await tx.user.findUnique({
+              where: { id: invite.invitedById },
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+                username: true,
+              },
+            })
+          : null;
+        const notifications = await this.accessChangeService.record(tx, {
+          target: {
+            id: user.id,
+            firstName: user.firstName,
+            lastName: user.lastName,
+            username: user.username,
+            roleName: user.roleName,
+          },
+          changedBy: changedBy ?? {
+            id: invite.invitedById ?? 0,
+            firstName: 'Unknown',
+            lastName: 'Admin',
+            username: 'Unknown admin',
+          },
+          roleBefore: existingUser.roleName,
+          roleAfter: user.roleName,
+          permissionsBefore: [],
+          permissionsAfter:
+            effectiveRoleName === 'superadmin'
+              ? ALL_PERMISSION_IDS_WITH_ADMINS
+              : invitePermissionRows.map((row) => row.permissionId),
+          changedAt: new Date(),
+        });
+
         await tx.subAdminInvite.delete({
           where: { id: invite.id },
         });
 
-        return user;
+        return { user, notifications };
       });
 
+      await this.accessChangeService.publish(promotion.notifications);
       await this.taskService.subadminRegistered({
-        id: updatedUser.id,
-        name: updatedUser.username,
-        email: updatedUser.email,
-        role: updatedUser.roleName,
+        id: promotion.user.id,
+        name: promotion.user.username,
+        email: promotion.user.email,
+        role: promotion.user.roleName,
       });
 
       return {
         message: 'Admin invitation accepted successfully',
         data: {
-          id: updatedUser.id,
-          firstName: updatedUser.firstName,
-          lastName: updatedUser.lastName,
-          username: updatedUser.username,
-          email: updatedUser.email,
-          phone: updatedUser.phone,
-          roleName: updatedUser.roleName,
+          id: promotion.user.id,
+          firstName: promotion.user.firstName,
+          lastName: promotion.user.lastName,
+          username: promotion.user.username,
+          email: promotion.user.email,
+          phone: promotion.user.phone,
+          roleName: promotion.user.roleName,
         },
       };
     } catch (error) {
@@ -942,14 +985,21 @@ export class AdminService {
       );
 
       const formatted = users.map((user) => {
+        const photos = {
+          profilePicture: user.profilePicture ?? null,
+          profileThumb: user.profileThumb ?? null,
+          photo_url: user.profilePicture ?? null,
+          thumb_url: user.profileThumb ?? null,
+        };
         if (user.roleName !== 'subadmin') {
-          return { ...user, permissions: [] };
+          return { ...user, ...photos, permissions: [] };
         }
 
         const subAdminId = subAdminMap[user.id];
 
         return {
           ...user,
+          ...photos,
           permissions: subAdminId ? permissionMap[subAdminId] || [] : [],
         };
       });
@@ -1218,17 +1268,26 @@ export class AdminService {
       const admins = await prisma.user.findMany({
         where: { roleName: roleName },
       });
-      return admins;
+      return admins.map((admin) => ({
+        ...admin,
+        profilePicture: admin.profilePicture ?? null,
+        profileThumb: admin.profileThumb ?? null,
+        photo_url: admin.profilePicture ?? null,
+        thumb_url: admin.profileThumb ?? null,
+      }));
     } catch (error) {
       throw error;
     }
   }
 
-  async deleteAdmin(adminId: number): Promise<any> {
+  async deleteAdmin(adminId: number, changedById: number): Promise<any> {
     try {
       const user = await prisma.user.findUnique({
         where: { id: adminId },
-        include: { admin: true },
+        include: {
+          admin: true,
+          subAdmin: { include: { subAdminPermissions: true } },
+        },
       });
       if (!user) {
         throw new NotFoundException('Admin user not found');
@@ -1250,32 +1309,64 @@ export class AdminService {
           });
       }
 
-      // 2. Clear subAdmin association and permissions
-      await prisma.subAdmin.deleteMany({ where: { userId: adminId } }).catch(() => null);
-      await prisma.admin.deleteMany({ where: { userId: adminId } }).catch(() => null);
-      await prisma.userCard.deleteMany({ where: { userId: adminId } }).catch(() => null);
-      await prisma.userDevice.deleteMany({ where: { userId: adminId } }).catch(() => null);
+      const result = await prisma.$transaction(async (tx) => {
+        const changedBy = await tx.user.findUnique({
+          where: { id: changedById },
+          select: { id: true, firstName: true, lastName: true, username: true },
+        });
+        if (!changedBy) {
+          throw new NotFoundException('Changing admin not found');
+        }
 
-      // 3. Soft-delete and anonymize admin
-      const timestamp = Date.now();
-      await prisma.user.update({
-        where: { id: adminId },
-        data: {
-          isDeleted: true,
-          deletedAt: new Date(),
-          active: false,
-          isOnline: false,
-          email: `deleted_admin_${adminId}_${timestamp}@deleted.superfan.invalid`,
-          username: `deleted_admin_${adminId}_${timestamp}`,
-          firstName: 'Deleted',
-          lastName: 'Admin',
-          phone: null,
-          clerkUserId: null,
-          profilePicture: null,
-          roleName: 'deleted',
-        },
+        await tx.subAdmin.deleteMany({ where: { userId: adminId } });
+        await tx.admin.deleteMany({ where: { userId: adminId } });
+        await tx.userCard.deleteMany({ where: { userId: adminId } });
+        await tx.userDevice.deleteMany({ where: { userId: adminId } });
+
+        const timestamp = Date.now();
+        const updatedUser = await tx.user.update({
+          where: { id: adminId },
+          data: {
+            isDeleted: true,
+            deletedAt: new Date(),
+            active: false,
+            isOnline: false,
+            email: `deleted_admin_${adminId}_${timestamp}@deleted.superfan.invalid`,
+            username: `deleted_admin_${adminId}_${timestamp}`,
+            firstName: 'Deleted',
+            lastName: 'Admin',
+            phone: null,
+            clerkUserId: null,
+            profilePicture: null,
+            roleName: 'deleted',
+          },
+        });
+        const notifications =
+          user.roleName.toLowerCase() === 'subadmin' || user.subAdmin
+            ? await this.accessChangeService.record(tx, {
+                target: {
+                  id: user.id,
+                  firstName: user.firstName,
+                  lastName: user.lastName,
+                  username: user.username,
+                  roleName: user.roleName,
+                },
+                changedBy,
+                roleBefore: user.roleName,
+                roleAfter: updatedUser.roleName,
+                permissionsBefore:
+                  user.subAdmin?.subAdminPermissions.map(
+                    (permission) => permission.permissionId,
+                  ) ?? [],
+                permissionsAfter: [],
+                changedAt: new Date(),
+              })
+            : [];
+
+        return { notifications };
       });
 
+      await this.accessChangeService.publish(result.notifications);
       return { message: 'Admin deleted successfully' };
     } catch (error) {
       throw error;
@@ -1318,50 +1409,68 @@ export class AdminService {
     };
   }
 
-  async demoteSubAdminToClient(adminId: number): Promise<any> {
+  async demoteSubAdminToClient(
+    adminId: number,
+    changedById: number,
+  ): Promise<any> {
     try {
-      const user = await prisma.user.findUnique({
-        where: { id: Number(adminId) },
-      });
-
-      if (!user) {
-        throw new NotFoundException('User not found');
-      }
-
-      if (user.roleName !== 'subadmin') {
-        throw new BadRequestException('User is not a sub-admin');
-      }
-
-      // Ensure the 'client' role exists, create if not
-      let clientRole = await prisma.role.findFirst({
-        where: { name: 'client' },
-      });
-
-      if (!clientRole) {
-        clientRole = await prisma.role.create({
-          data: { name: 'client' },
+      const result = await prisma.$transaction(async (tx) => {
+        const user = await tx.user.findUnique({
+          where: { id: Number(adminId) },
         });
-      }
 
-      // Remove the subAdmin record tied to this user
-      await prisma.subAdmin.deleteMany({
-        where: { userId: adminId },
+        if (!user) {
+          throw new NotFoundException('User not found');
+        }
+
+        if (user.roleName !== 'subadmin') {
+          throw new BadRequestException('User is not a sub-admin');
+        }
+
+        const subAdmin = await tx.subAdmin.findUnique({
+          where: { userId: Number(adminId) },
+          include: { subAdminPermissions: true },
+        });
+        const changedBy = await tx.user.findUnique({
+          where: { id: changedById },
+          select: { id: true, firstName: true, lastName: true, username: true },
+        });
+        if (!changedBy) {
+          throw new NotFoundException('Changing admin not found');
+        }
+
+        const permissionsBefore =
+          subAdmin?.subAdminPermissions.map((permission) => permission.permissionId) ??
+          [];
+        await tx.subAdmin.deleteMany({
+          where: { userId: Number(adminId) },
+        });
+        const updatedUser = await tx.user.update({
+          where: { id: Number(adminId) },
+          data: { roleName: 'client' },
+        });
+        const notifications = await this.accessChangeService.record(tx, {
+          target: {
+            id: user.id,
+            firstName: user.firstName,
+            lastName: user.lastName,
+            username: user.username,
+            roleName: user.roleName,
+          },
+          changedBy,
+          roleBefore: user.roleName,
+          roleAfter: updatedUser.roleName,
+          permissionsBefore,
+          permissionsAfter: [],
+          changedAt: new Date(),
+        });
+        return { updatedUser, notifications };
       });
 
-      // Remove any permissions tied to this subadmin
-      await prisma.subAdminPermission.deleteMany({
-        where: { subAdminId: adminId },
-      });
-
-      // Update the user's role to 'client'
-      const updatedUser = await prisma.user.update({
-        where: { id: adminId },
-        data: { roleName: 'client' },
-      });
-
+      await this.accessChangeService.publish(result.notifications);
       return {
         message: 'Sub-admin successfully demoted to client',
-        data: updatedUser,
+        data: result.updatedUser,
       };
     } catch (error) {
       throw failureResponse(error);

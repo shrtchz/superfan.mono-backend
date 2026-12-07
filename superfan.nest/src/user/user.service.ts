@@ -318,6 +318,9 @@ export class UserService {
       ip_address: user.ip_address,
       location: user.location,
       profilePicture: user.profilePicture,
+      profileThumb: user.profileThumb,
+      photo_url: user.profilePicture,
+      thumb_url: user.profileThumb,
       clerkUserId: user.clerkUserId,
       languagePreference: user.languagePreference,
       subjectPreference: user.subjectPreference,
@@ -3031,14 +3034,21 @@ async sweepExpiredSubscriptions(): Promise<number> {
 
       // 👉 Attach permissions correctly
       const formatted = users.map((user) => {
+        const photos = {
+          profilePicture: user.profilePicture ?? null,
+          profileThumb: user.profileThumb ?? null,
+          photo_url: user.profilePicture ?? null,
+          thumb_url: user.profileThumb ?? null,
+        };
         if (user.roleName !== 'subadmin') {
-          return { ...user, permissions: [] };
+          return { ...user, ...photos, permissions: [] };
         }
 
         const subAdminId = subAdminMap[user.id];
 
         return {
           ...user,
+          ...photos,
           permissions: subAdminId ? permissionMap[subAdminId] || [] : [],
         };
       });

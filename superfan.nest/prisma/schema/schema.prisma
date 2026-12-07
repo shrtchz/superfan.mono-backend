@@ -25,6 +25,9 @@ model User {
   verificationCode        String?
   verificationCodeExpiry  DateTime?
   profilePicture          String?
+  profileThumb            String?
+  profilePicturePublicId  String?
+  profileThumbPublicId    String?
   verify_photo            String?
   address                 String?
   bvn                     String?
@@ -42,6 +45,7 @@ model User {
   isDeleted               Boolean                  @default(false)
   deletedAt               DateTime?
   createdAt               DateTime                 @default(now())
+  updatedAt               DateTime                 @default(now()) @updatedAt
   state                   String?
   referredByCode          String?
   languagePreference      String?
@@ -352,9 +356,27 @@ model Notification {
   message   String
   amount    Float?
   type      String?
+  data      Json?
   read      Boolean  @default(false)
   createdAt DateTime @default(now())
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model AdminAccessAudit {
+  id                Int      @id @default(autoincrement())
+  targetAdminId     Int
+  targetAdminName   String
+  changedById       Int
+  changedByName     String
+  roleBefore        String
+  roleAfter         String
+  permissionsAdded  Json
+  permissionsRemoved Json
+  changedAt         DateTime @default(now())
+
+  @@index([targetAdminId])
+  @@index([changedById])
+  @@index([changedAt])
 }
 
 model Quote {

@@ -9,12 +9,16 @@ import {
   CreatePermissionDto,
   GetRolePermissionsDto,
   RemovePermissionsToSubAdminDto,
+  UpdateSubAdminPermissionsDto,
 } from './permission.dto';
 import { prisma } from '../prisma/prisma';
+import { AdminAccessChangeService } from '../notification/admin-access-change.service';
 
 @Injectable()
 export class PermissionService {
-  constructor() {}
+  constructor(
+    private readonly accessChangeService: AdminAccessChangeService,
+  ) {}
 
   async createPermissions(dto: CreatePermissionDto[]) {
     return prisma.permission.createMany({
@@ -23,113 +27,159 @@ export class PermissionService {
     });
   }
 
-  // permission can only be added to SUB-AMIN, whose role is fit to have permission added.
-  async assignPermissionsToSubAdmin(dto: AssignPermissionsToSubAdminDto) {
-    const { subAdminId, permissionIds } = dto;
+  private async savePermissions(
+    subAdminId: number,
+    changedById: number,
+    requestedPermissionIds: number[],
+    mode: 'add' | 'remove' | 'replace',
+  ) {
+    const permissionIds = [...new Set(requestedPermissionIds)];
+    const result = await prisma.$transaction(async (tx) => {
+      const subAdmin = await tx.subAdmin.findUnique({
+        where: { userId: subAdminId },
+        include: { user: true },
+      });
+      if (!subAdmin) {
+        throw new NotFoundException('SubAdmin not found');
+      }
 
-    // 🔍 Find SubAdmin using userId
-    const subAdmin = await prisma.subAdmin.findUnique({
-      where: { userId: subAdminId },
-      include: { role: true },
+      const targetUser = subAdmin.user;
+      if (
+        targetUser.roleName.toLowerCase() === 'superadmin' ||
+        targetUser.roleName.toLowerCase() === 'admin'
+      ) {
+        throw new ForbiddenException('The platform Owner cannot be edited');
+      }
+
+      const changedBy = await tx.user.findUnique({
+        where: { id: changedById },
+        select: { id: true, firstName: true, lastName: true, username: true },
+      });
+      if (!changedBy) {
+        throw new NotFoundException('Changing admin not found');
+      }
+
+      const currentRows = await tx.subAdminPermission.findMany({
+        where: { subAdminId: subAdmin.id },
+        select: { permissionId: true },
+      });
+      const permissionsBefore = currentRows.map((row) => row.permissionId);
+      let permissionsAfter: number[];
+
+      if (mode === 'add') {
+        const validPermissions = await tx.permission.findMany({
+          where: { id: { in: permissionIds } },
+          select: { id: true },
+        });
+        if (validPermissions.length !== permissionIds.length) {
+          throw new BadRequestException('One or more permissions are invalid');
+        }
+        permissionsAfter = [...new Set([...permissionsBefore, ...permissionIds])];
+      } else if (mode === 'remove') {
+        const removedSet = new Set(permissionIds);
+        permissionsAfter = permissionsBefore.filter((id) => !removedSet.has(id));
+      } else {
+        const validPermissions = await tx.permission.findMany({
+          where: { id: { in: permissionIds } },
+          select: { id: true },
+        });
+        if (validPermissions.length !== permissionIds.length) {
+          throw new BadRequestException('One or more permissions are invalid');
+        }
+        permissionsAfter = permissionIds;
+      }
+
+      const beforeSet = new Set(permissionsBefore);
+      const afterSet = new Set(permissionsAfter);
+      const added = permissionsAfter.filter((id) => !beforeSet.has(id));
+      const removed = permissionsBefore.filter((id) => !afterSet.has(id));
+
+      if (added.length || removed.length) {
+        await tx.subAdminPermission.deleteMany({
+          where: { subAdminId: subAdmin.id },
+        });
+        if (permissionsAfter.length) {
+          await tx.subAdminPermission.createMany({
+            data: permissionsAfter.map((permissionId) => ({
+              subAdminId: subAdmin.id,
+              permissionId,
+            })),
+            skipDuplicates: true,
+          });
+        }
+      }
+
+      const notifications = await this.accessChangeService.record(tx, {
+        target: {
+          id: targetUser.id,
+          firstName: targetUser.firstName,
+          lastName: targetUser.lastName,
+          username: targetUser.username,
+          roleName: targetUser.roleName,
+        },
+        changedBy,
+        roleBefore: targetUser.roleName,
+        roleAfter: targetUser.roleName,
+        permissionsBefore,
+        permissionsAfter,
+        changedAt: new Date(),
+      });
+
+      return { subAdminDbId: subAdmin.id, permissionsAfter, notifications };
     });
 
-    if (!subAdmin) {
-      throw new NotFoundException('SubAdmin not found');
-    }
+    await this.accessChangeService.publish(result.notifications);
+    return result;
+  }
 
-    // 🚫 Prevent editing Owner / Admin
-    const targetUser = await prisma.user.findUnique({
-      where: { id: subAdminId },
-      select: { roleName: true },
-    });
-    const targetRole = String(
-      subAdmin.role?.name ?? targetUser?.roleName ?? '',
-    ).toLowerCase();
-    if (targetRole === 'superadmin' || targetRole === 'admin') {
-      throw new ForbiddenException('The platform Owner cannot be edited');
-    }
-
-    // ✅ Validate permissions
-    const permissions = await prisma.permission.findMany({
-      where: {
-        id: { in: permissionIds },
-      },
-      select: { id: true },
-    });
-
-    if (permissions.length !== permissionIds.length) {
-      throw new BadRequestException('One or more permissions are invalid');
-    }
-
-    // Get existing permissions
-    const existingPermissions = await prisma.subAdminPermission.findMany({
-      where: {
-        subAdminId: subAdmin.id,
-        permissionId: { in: permissionIds },
-      },
-      select: { permissionId: true },
-    });
-
-    const existingIds = new Set(existingPermissions.map((p) => p.permissionId));
-
-    // Filter out duplicates
-    const newPermissionIds = permissionIds.filter((id) => !existingIds.has(id));
-
-    // Map only new ones
-    const subAdminPermissions = newPermissionIds.map((permissionId) => ({
-      subAdminId: subAdmin.id,
-      permissionId,
-    }));
-
-    await prisma.subAdminPermission.createMany({
-      data: subAdminPermissions,
-      skipDuplicates: true,
-    });
-
+  async assignPermissionsToSubAdmin(
+    dto: AssignPermissionsToSubAdminDto,
+    changedById: number,
+  ) {
+    const result = await this.savePermissions(
+      dto.subAdminId,
+      changedById,
+      dto.permissionIds,
+      'add',
+    );
     return {
       message: 'Permissions assigned successfully',
-      subAdminId: subAdmin.id,
-      assignedPermissions: permissionIds,
+      subAdminId: result.subAdminDbId,
+      assignedPermissions: dto.permissionIds,
     };
   }
 
-  async removePermissionsFromSubAdmin(dto: RemovePermissionsToSubAdminDto) {
-    const { subAdminId, permissionIds } = dto;
-
-    // 🔍 Find SubAdmin
-    const subAdmin = await prisma.subAdmin.findUnique({
-      where: { userId: subAdminId },
-      include: { role: true },
-    });
-
-    if (!subAdmin) {
-      throw new NotFoundException('SubAdmin not found');
-    }
-
-    // 🚫 Prevent removing from Owner / Admin
-    const targetUser = await prisma.user.findUnique({
-      where: { id: subAdminId },
-      select: { roleName: true },
-    });
-    const targetRole = String(
-      subAdmin.role?.name ?? targetUser?.roleName ?? '',
-    ).toLowerCase();
-    if (targetRole === 'superadmin' || targetRole === 'admin') {
-      throw new ForbiddenException('The platform Owner cannot be edited');
-    }
-
-    // 🗑 Remove only specified permissions
-    await prisma.subAdminPermission.deleteMany({
-      where: {
-        subAdminId: subAdmin.id, // ✅ correct FK
-        permissionId: { in: permissionIds },
-      },
-    });
-
+  async removePermissionsFromSubAdmin(
+    dto: RemovePermissionsToSubAdminDto,
+    changedById: number,
+  ) {
+    const result = await this.savePermissions(
+      dto.subAdminId,
+      changedById,
+      dto.permissionIds,
+      'remove',
+    );
     return {
       message: 'Permissions removed successfully',
-      subAdminId: subAdmin.id,
-      removedPermissions: permissionIds,
+      subAdminId: result.subAdminDbId,
+      removedPermissions: dto.permissionIds,
+    };
+  }
+
+  async updateSubAdminPermissions(
+    dto: UpdateSubAdminPermissionsDto,
+    changedById: number,
+  ) {
+    const result = await this.savePermissions(
+      dto.subAdminId,
+      changedById,
+      dto.permissionIds,
+      'replace',
+    );
+    return {
+      message: 'Permissions updated successfully',
+      subAdminId: result.subAdminDbId,
+      permissions: result.permissionsAfter,
     };
   }
 

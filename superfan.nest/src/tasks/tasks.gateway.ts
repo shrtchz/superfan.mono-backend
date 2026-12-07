@@ -196,6 +196,7 @@ export class TaskChatGateway
               lastName: true,
               username: true,
               profilePicture: true,
+              profileThumb: true,
             },
           });
 
@@ -205,7 +206,13 @@ export class TaskChatGateway
 
           return {
             ...msg,
-            sender: sender ?? null,
+            sender: sender
+              ? {
+                  ...sender,
+                  photo_url: sender.profilePicture ?? null,
+                  thumb_url: sender.profileThumb ?? null,
+                }
+              : null,
             senderName,
           };
         }),
@@ -352,6 +359,7 @@ export class TaskChatGateway
         lastName: true,
         username: true,
         profilePicture: true,
+        profileThumb: true,
       },
     });
 
@@ -361,7 +369,13 @@ export class TaskChatGateway
 
     const enrichedMessage = {
       ...newMessage,
-      sender: sender ?? null,
+      sender: sender
+        ? {
+            ...sender,
+            photo_url: sender.profilePicture ?? null,
+            thumb_url: sender.profileThumb ?? null,
+          }
+        : null,
       senderName,
     };
 

@@ -12,8 +12,11 @@ import {
   Put,
   Query,
   Req,
-  UseGuards
+  UploadedFile,
+  UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsNotEmpty, IsOptional, IsNumber, IsString, Min } from 'class-validator';
 import { Public, Roles } from '../common/decorators';
 import { Role } from '../common/enums/role.enum';
@@ -25,6 +28,7 @@ import { RoleGuard } from '../common/guards/roles.guard';
 import { SubAdminDto } from '../user/dto/auth.dto';
 import { VersusService } from '../versus/versus.service';
 import { AdminService } from './admin.service';
+import { AdminProfileService } from './admin-profile.service';
 
 // DTO for the new invite-admin endpoint
 class InviteAdminDto {
@@ -70,7 +74,26 @@ export class AdminController {
   constructor(
     private adminService: AdminService,
     private readonly versusService: VersusService,
+    private readonly adminProfileService: AdminProfileService,
   ) {}
+
+  @Get('profile')
+  getOwnProfile(@Req() req: any) {
+    return this.adminProfileService.getProfile(Number(req.user.id));
+  }
+
+  @Post('profile/photo')
+  @UseInterceptors(
+    FileInterceptor('photo', { limits: { fileSize: 5 * 1024 * 1024 } }),
+  )
+  uploadOwnPhoto(@Req() req: any, @UploadedFile() file: Express.Multer.File) {
+    return this.adminProfileService.uploadPhoto(Number(req.user.id), file);
+  }
+
+  @Delete('profile/photo')
+  removeOwnPhoto(@Req() req: any) {
+    return this.adminProfileService.removePhoto(Number(req.user.id));
+  }
 
   @Get('versus/ledger')
   async getVersusLedger(
@@ -176,8 +199,11 @@ export class AdminController {
 
   @Permissions('manage_admins')
   @Delete('/delete/:adminId')
-  async deleteAdmin(@Param('adminId') adminId: number) {
-    return this.adminService.deleteAdmin(adminId);
+  async deleteAdmin(
+    @Param('adminId') adminId: number,
+    @Req() req: any,
+  ) {
+    return this.adminService.deleteAdmin(adminId, Number(req.user?.id));
   }
 
   @Permissions('manage_admins')
@@ -365,7 +391,13 @@ export class AdminController {
 
   @Permissions('manage_admins')
   @Post('/demote/:adminId')
-  async demoteAdmin(@Param('adminId') adminId: number) {
-    return this.adminService.demoteSubAdminToClient(adminId);
+  async demoteAdmin(
+    @Param('adminId') adminId: number,
+    @Req() req: any,
+  ) {
+    return this.adminService.demoteSubAdminToClient(
+      adminId,
+      Number(req.user?.id),
+    );
   }
 }

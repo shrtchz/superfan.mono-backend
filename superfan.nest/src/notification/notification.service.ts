@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../prisma/prisma';
 import { NotificationGateway } from './notification.gateway';
 
@@ -155,6 +156,7 @@ export class NotificationService {
     type?: string,
     createdAt?: Date,
     amount?: number,
+    data?: Prisma.InputJsonValue,
   ) {
     const sanitizedTitle = this.sanitizeText(title);
     const sanitizedMessage = this.sanitizeText(message);
@@ -174,6 +176,7 @@ export class NotificationService {
         type,
         ...(typeof amount === 'number' && !isNaN(amount) ? { amount } : {}),
         ...(createdAt ? { createdAt } : {}),
+        ...(data ? { data } : {}),
       },
     });
 
