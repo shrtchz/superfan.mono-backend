@@ -240,74 +240,56 @@ export class UserService {
   }
 
   async verifyEmailCode(dto: VerifyEmailDto): Promise<any> {
-    const email = dto.email.trim().toLowerCase();
-    const user = await prisma.user.findFirst({
-      where: { email: { equals: email, mode: 'insensitive' } },
-    });
-
-    if (!user) {
-      throw new ForbiddenException('User not found');
-    }
-
-    const now = new Date();
-    if (user.verificationCode !== dto.verificationCode) {
-      throw new ForbiddenException('Invalid verification code');
-    }
-
-    if (!user.verificationCodeExpiry || user.verificationCodeExpiry <= now) {
-      throw new ForbiddenException('Verification code has expired');
-    }
-
-    const verification = await prisma.user.updateMany({
-      where: {
-        id: user.id,
-        active: false,
-        verificationCode: dto.verificationCode,
-        verificationCodeExpiry: { gt: now },
-      },
-      data: {
-        active: true,
-        verificationCode: null,
-        verificationCodeExpiry: null,
-      },
-    });
-
-    if (verification.count !== 1) {
-      throw new ForbiddenException(
-        'Verification code is invalid, expired, or already used',
-      );
-    }
-
     try {
+      const user = await prisma.user.findUnique({
+        where: { email: dto.email },
+      });
+
+      if (!user) {
+        throw new ForbiddenException('User not found');
+      }
+
+      if (user.verificationCode !== dto.verificationCode) {
+        throw new ForbiddenException('Invalid verification code');
+      }
+
+      if (user.verificationCodeExpiry <= new Date()) {
+        throw new ForbiddenException('Verification code has expired');
+      }
+
+      await prisma.user.update({
+        where: { email: dto.email },
+        data: {
+          active: true,
+          verificationCode: null,
+          verificationCodeExpiry: null,
+        },
+      });
+
+      // Call userRegistered after signup
       await this.taskService.userRegistered({
         id: user.id,
         name: user.username,
         email: user.email,
         role: user.roleName,
       });
-    } catch (error) {
-      this.logger.error(
-        'Failed to record user registration after email verification',
-        error instanceof Error ? error.stack : String(error),
-      );
-    }
 
-    const frontendUrl = process.env.FRONTEND_URL || 'https://superfan.ng';
-    const loginUrl = `${frontendUrl.replace(/\/+$/, '')}/sign-in`;
-    try {
+      const frontendUrl = process.env.FRONTEND_URL || 'https://superfan.ng';
+      const loginUrl = `${frontendUrl.replace(/\/+$/, '')}/sign-in`;
+
       await this.mail.welcomeUserEmail(
-        email,
+        dto.email,
         user.firstName || 'Superfan',
         loginUrl,
       );
+
+      return { message: 'Email verified successfully', id: user.id };
     } catch (error) {
-      this.logger.error(
-        'Failed to send welcome email after email verification',
-        error instanceof Error ? error.stack : String(error),
+      console.error('Email verification error:', error);
+      throw new InternalServerErrorException(
+        error instanceof Error ? error.message : 'Verification failed'
       );
     }
-
-    return { message: 'Email verified successfully', id: user.id };
   }
 
   private formatSyncUser(user: User) {
