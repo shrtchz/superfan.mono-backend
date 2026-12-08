@@ -79,6 +79,9 @@ export function determineVersusWinner(
 export class VersusService {
   private readonly logger = new Logger(VersusService.name);
 
+  /** Jackpot matches are reserved for clients with a full 7-day streak. */
+  static readonly JACKPOT_MIN_STREAK = 7;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificationService: NotificationService,
@@ -142,15 +145,40 @@ export class VersusService {
         roleName: 'client',
         active: true,
         isBanned: false,
-        dailyStreak: { gte: 7 },
+        dailyStreak: { gte: VersusService.JACKPOT_MIN_STREAK },
       },
     });
 
     return {
       success: true,
       eligibleCount,
-      criteria: 'dailyStreak >= 7',
+      criteria: `dailyStreak >= ${VersusService.JACKPOT_MIN_STREAK}`,
     };
+  }
+
+  /**
+   * Same criteria as getJackpotEligibleCount, enforced for the host creating
+   * a jackpot versus so the client-side badge is not the only gate.
+   */
+  assertJackpotEligibility(host: {
+    roleName?: string | null;
+    active?: boolean | null;
+    isBanned?: boolean | null;
+    dailyStreak?: number | null;
+  }) {
+    const role = String(host?.roleName || '').toLowerCase();
+    const streak = Number(host?.dailyStreak || 0);
+
+    if (
+      role !== 'client' ||
+      host?.active === false ||
+      Boolean(host?.isBanned) ||
+      streak < VersusService.JACKPOT_MIN_STREAK
+    ) {
+      throw new ForbiddenException(
+        `The Versus Jackpot is only available to active client accounts with a ${VersusService.JACKPOT_MIN_STREAK}-day streak.`,
+      );
+    }
   }
 
   /**
@@ -281,9 +309,15 @@ export class VersusService {
     let opponentShare = Number(dto.opponentShare);
 
     if (isJackpot) {
+      this.assertJackpotEligibility(host);
+
+      const activeJackpot = await this.getActiveJackpot();
+      if (activeJackpot?.isActive === false) {
+        throw new ForbiddenException('The Versus Jackpot is currently inactive');
+      }
+
       if (isNaN(jackpot) || jackpot <= 0) {
-        const activeJackpot = await this.getActiveJackpot();
-        jackpot = Number(activeJackpot.unitPayPerMatch) || 2145.92;
+        jackpot = Number(activeJackpot?.unitPayPerMatch) || 2145.92;
       }
       hostShare = 0;
       opponentShare = 0;

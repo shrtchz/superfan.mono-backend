@@ -55,6 +55,9 @@ describe('VersusService', () => {
       ongoingQuiz: {
         findFirst: jest.fn(),
       },
+      platformSetting: {
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
       $transaction: jest.fn(async (cb) => {
         if (typeof cb === 'function') {
           return cb(prismaMock);
@@ -74,6 +77,69 @@ describe('VersusService', () => {
     }).compile();
 
     service = module.get<VersusService>(VersusService);
+  });
+
+  describe('Versus Jackpot eligibility', () => {
+    const eligibleHost = {
+      id: 1,
+      username: 'alice',
+      roleName: 'client',
+      active: true,
+      isBanned: false,
+      dailyStreak: 7,
+    };
+    const jackpotDto = {
+      opponent: 'bob',
+      mode: 'Live 1v1',
+      jackpot: 2145.92,
+      hostShare: 0,
+      opponentShare: 0,
+      isJackpot: true,
+    };
+
+    it('rejects jackpot requests from a user below the 7-day streak', async () => {
+      prismaMock.user.findUnique.mockResolvedValue({
+        ...eligibleHost,
+        dailyStreak: 6,
+      });
+      prismaMock.user.findFirst.mockResolvedValue({ id: 2, username: 'bob' });
+
+      await expect(
+        service.createRequest(1, jackpotDto as any),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('rejects jackpot requests from non-client accounts', async () => {
+      prismaMock.user.findUnique.mockResolvedValue({
+        ...eligibleHost,
+        roleName: 'subadmin',
+        dailyStreak: 30,
+      });
+      prismaMock.user.findFirst.mockResolvedValue({ id: 2, username: 'bob' });
+
+      await expect(
+        service.createRequest(1, jackpotDto as any),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('rejects jackpot requests while the jackpot event is inactive', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(eligibleHost);
+      prismaMock.user.findFirst.mockResolvedValue({ id: 2, username: 'bob' });
+      prismaMock.platformSetting.findUnique.mockResolvedValue({
+        key: 'versus_jackpot_config',
+        value: JSON.stringify({ isActive: false }),
+      });
+
+      await expect(
+        service.createRequest(1, jackpotDto as any),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('accepts an active client with a full 7-day streak', () => {
+      expect(() =>
+        service.assertJackpotEligibility(eligibleHost),
+      ).not.toThrow();
+    });
   });
 
   describe('createRequest', () => {
