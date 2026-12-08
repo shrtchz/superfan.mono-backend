@@ -1,6 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { Queue } from 'bullmq';
 import { MailService } from './mail.service';
+import { prisma } from '../prisma/prisma';
 
 describe('MailService admin invitation labels', () => {
   const queue = {
@@ -16,6 +17,10 @@ describe('MailService admin invitation labels', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   it.each([
@@ -42,6 +47,29 @@ describe('MailService admin invitation labels', () => {
           inviterName: 'Odofin Smith',
         }),
       }),
+    );
+  });
+
+  it('links verification emails to the code-entry route without exposing the code in the URL', async () => {
+    jest.spyOn(prisma.user, 'findFirst').mockResolvedValue(null);
+    jest.spyOn(prisma.subAdminInvite, 'findFirst').mockResolvedValue(null);
+    config.get.mockImplementation((key: string) =>
+      key === 'FRONTEND_URL' ? 'https://app.example.com/' : undefined,
+    );
+
+    await service.verifyEmail('member@example.com', '123456', 'Member');
+
+    expect(queue.add).toHaveBeenCalledWith(
+      'send_email',
+      expect.objectContaining({
+        template: './verify-email',
+        context: expect.objectContaining({
+          verify_url:
+            'https://app.example.com/verify-email?email=member%40example.com&source=email-template',
+          code: '123456',
+        }),
+      }),
+      expect.any(Object),
     );
   });
 });
