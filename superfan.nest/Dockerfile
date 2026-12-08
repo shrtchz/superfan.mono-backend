@@ -1,7 +1,7 @@
 # Base
-FROM node:20-alpine AS base
+FROM node:22-alpine AS base
 WORKDIR /app
-RUN npm install -g pnpm
+RUN apk add --no-cache openssl && npm install -g pnpm
 
 # Dependencies
 FROM base AS deps
@@ -36,10 +36,10 @@ COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 RUN sed -i 's/\r$//' /app/docker-entrypoint.sh && chmod +x /app/docker-entrypoint.sh
 
 # Production
-FROM node:22-slim AS production
+FROM node:22-alpine AS production
 WORKDIR /app
 
-RUN apt-get update -y && apt-get install -y openssl ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache openssl ca-certificates
 
 ENV NODE_ENV=production
 
@@ -48,6 +48,8 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/prisma ./prisma
 COPY --from=build /app/prisma.config.ts ./prisma.config.ts
+# The tsx seed imports from src/ directly, so the sources must ship with the image.
+COPY --from=build /app/src ./src
 COPY --from=build /app/src/mail/templates ./dist/src/mail/templates
 COPY --from=build /app/lables.data.json ./lables.data.json
 COPY --from=build /app/docker-entrypoint.sh /app/docker-entrypoint.sh

@@ -38,9 +38,12 @@ CMD ["./main"]
 # ==========================================
  
 # Base Nest
-FROM node:20-alpine AS nest-base
+# Runtime is Alpine, so dependencies must be installed on Alpine too. Installing
+# them on a different libc (e.g. Debian/glibc) leaves sharp and Prisma without a
+# loadable native binary at runtime.
+FROM node:22-alpine AS nest-base
 WORKDIR /app
-RUN npm install -g pnpm
+RUN apk add --no-cache openssl && npm install -g pnpm
  
 # Nest Dependencies
 FROM nest-base AS nest-deps
@@ -64,14 +67,17 @@ COPY superfan.nest/docker-entrypoint.sh /app/docker-entrypoint.sh
 RUN sed -i 's/\r$//' /app/docker-entrypoint.sh && chmod +x /app/docker-entrypoint.sh
  
 # Nest Production stage (Target name: nest-production)
-FROM node:22-slim AS nest-production
+FROM node:22-alpine AS nest-production
 WORKDIR /app
+RUN apk add --no-cache openssl ca-certificates
 ENV NODE_ENV=production
 COPY --from=nest-build /app/package.json ./
 COPY --from=nest-build /app/node_modules ./node_modules
 COPY --from=nest-build /app/dist ./dist
 COPY --from=nest-build /app/prisma ./prisma
 COPY --from=nest-build /app/prisma.config.ts ./prisma.config.ts
+# The tsx seed imports from src/ directly, so the sources must ship with the image.
+COPY --from=nest-build /app/src ./src
 COPY --from=nest-build /app/src/mail/templates ./dist/src/mail/templates
 COPY --from=nest-build /app/lables.data.json ./lables.data.json
 COPY --from=nest-build /app/docker-entrypoint.sh /app/docker-entrypoint.sh
