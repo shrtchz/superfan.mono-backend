@@ -158,7 +158,7 @@ export class UserService {
         100000 + Math.random() * 900000,
       ).toString();
 
-      const verificationExpiry = new Date(Date.now() + 15 * 60 * 1000);
+      const verificationExpiry = new Date(Date.now() + 10 * 60 * 1000);
 
       const user = await prisma.user.create({
         data: {
@@ -253,7 +253,7 @@ export class UserService {
         throw new ForbiddenException('Invalid verification code');
       }
 
-      if (user.verificationCodeExpiry < new Date()) {
+      if (user.verificationCodeExpiry <= new Date()) {
         throw new ForbiddenException('Verification code has expired');
       }
 
@@ -720,7 +720,7 @@ export class UserService {
       100000 + Math.random() * 900000,
     ).toString();
 
-    const verificationExpiry = new Date(Date.now() + 15 * 60 * 1000);
+    const verificationExpiry = new Date(Date.now() + 10 * 60 * 1000);
 
     // Update verification details
     await prisma.user.update({
