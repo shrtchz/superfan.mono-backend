@@ -421,6 +421,12 @@ export class UserService {
         metadata.referralCode ||
         (clerkUser.unsafeMetadata?.referralCode as string | undefined);
 
+      const isEmailVerified = Boolean(
+        clerkUser.emailAddresses?.some(
+          (e: any) => e.verification?.status === 'verified',
+        ),
+      );
+
       let user = await this.findUserByClerkId(clerkUserId);
 
       if (!user) {
@@ -458,6 +464,7 @@ export class UserService {
             login_method: loginMethod,
             referralCode,
             ip_address: clientIp || null,
+            active: isEmailVerified,
           });
         } catch (err) {
           releaseRateLimit();
@@ -473,6 +480,7 @@ export class UserService {
         data: {
           login_timestamp: new Date(),
           isOnline: true,
+          ...(isEmailVerified && !user.active ? { active: true } : {}),
           ...(metadata.ip_address ? { ip_address: metadata.ip_address } : {}),
           ...(metadata.location ? { location: metadata.location } : {}),
           ...(clerkImageUrl && !user.profilePicture?.trim()
@@ -511,12 +519,6 @@ export class UserService {
       }
 
       // Automatically send welcome email once OTP / email is verified if not already sent
-      const isEmailVerified = Boolean(
-        clerkUser.emailAddresses?.some(
-          (e: any) => e.verification?.status === 'verified',
-        ),
-      );
-
       if (isEmailVerified && !clerkUser.publicMetadata?.welcomeEmailSent) {
         try {
           const frontendUrl = process.env.FRONTEND_URL || 'https://superfan.ng';
@@ -875,6 +877,12 @@ export class UserService {
 
     if (!authResult.verified) {
       throw new ForbiddenException('Incorrect password');
+    }
+
+    if (!user.active) {
+      throw new ForbiddenException(
+        'Please verify your email address before signing in.',
+      );
     }
 
     const clerkUserId =
@@ -3580,6 +3588,7 @@ async findUserByEmail(email: string): Promise<any> {
     login_method: string;
     referralCode?: string;
     ip_address?: string | null;
+    active?: boolean;
   }): Promise<any> {
     const referralCode = generateReferralCode(data.firstName);
     const user = await prisma.user.create({
@@ -3596,7 +3605,7 @@ async findUserByEmail(email: string): Promise<any> {
         subscriptionPlan: 'FREE',
         referral_code: referralCode,
         referredByCode: data.referralCode || null,
-        active: true,
+        active: data.active ?? true,
         ip_address: data.ip_address || null,
       },
     });
