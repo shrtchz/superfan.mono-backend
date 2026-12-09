@@ -1064,6 +1064,112 @@ if (bankTransfer) {
         return { received: true, handled: false, reason: 'missing_email' };
       }
 
+      // OAuth/social users are verified by the provider. Do not send the
+      // local OTP verification template to X/Twitter or other social users.
+      let clerkUser: any = null;
+      const clerkUserId =
+        emailData.user_id ||
+        emailData.userId ||
+        emailData.user?.id ||
+        emailData.data?.user_id ||
+        emailData.data?.userId ||
+        emailData.data?.user?.id;
+
+      try {
+        if (clerkUserId) {
+          clerkUser = await this.clerkService
+            .getClient()
+            .users.getUser(String(clerkUserId));
+        } else {
+          clerkUser = await this.clerkService.findByEmail(String(toEmail));
+        }
+      } catch (lookupError: any) {
+        this.logger.warn(
+          `[Clerk Webhook] Could not resolve Clerk user for social-email routing: ${lookupError?.message}`,
+        );
+      }
+
+      const externalAccounts: any[] = clerkUser?.externalAccounts || [];
+      const socialProviderNames = externalAccounts.map((account: any) =>
+        String(account?.provider || '').toLowerCase(),
+      );
+      const isSocialUser = externalAccounts.length > 0;
+      const isXUser = socialProviderNames.some(
+        (provider) =>
+          provider === 'oauth_x' ||
+          provider === 'oauth_twitter' ||
+          provider === 'twitter' ||
+          provider === 'x',
+      );
+
+      if (isSocialUser) {
+        const resolvedClerkUserId = clerkUser?.id || clerkUserId;
+        const publicMetadata = clerkUser?.publicMetadata || {};
+
+        if (publicMetadata.welcomeEmailSent) {
+          this.logger.log(
+            `[Clerk Webhook] Social welcome email already sent for Clerk user "${resolvedClerkUserId}"`,
+          );
+          return { received: true, handled: false, reason: 'already_sent', provider: isXUser ? 'x' : 'social' };
+        }
+
+        let firstName =
+          clerkUser?.firstName ||
+          '';
+
+        if (!firstName) {
+          try {
+            const dbUser = await prisma.user.findFirst({
+              where: { email: { equals: String(toEmail), mode: 'insensitive' } },
+              select: { firstName: true },
+            });
+            if (dbUser?.firstName) firstName = dbUser.firstName;
+          } catch {
+            // Ignore lookup failure and use a stable fallback below.
+          }
+        }
+
+        if (!firstName) {
+          firstName = String(toEmail).split('@')[0] || 'Superfan';
+        }
+
+        const frontendUrl = process.env.FRONTEND_URL || 'https://superfan.ng';
+        const loginUrl = `${frontendUrl.replace(/\/+$/, '')}/sign-in`;
+        const job = await this.mailService.welcomeUserEmail(
+          String(toEmail),
+          firstName,
+          loginUrl,
+        );
+
+        if (resolvedClerkUserId) {
+          try {
+            await this.clerkService.getClient().users.updateUser(
+              String(resolvedClerkUserId),
+              {
+                publicMetadata: {
+                  ...publicMetadata,
+                  welcomeEmailSent: true,
+                },
+              },
+            );
+          } catch (metadataError: any) {
+            this.logger.warn(
+              `[Clerk Webhook] Failed to mark social welcome email as sent: ${metadataError?.message}`,
+            );
+          }
+        }
+
+        return {
+          received: true,
+          handled: true,
+          event: eventType,
+          to: String(toEmail),
+          template: 'welcome',
+          provider: isXUser ? 'x' : 'social',
+          jobId: job?.id,
+        };
+      }
+
       // Extract 6-digit OTP code from data object, subject, or text body
       let otpCode: string | undefined =
         emailData.data?.otp_code ||
