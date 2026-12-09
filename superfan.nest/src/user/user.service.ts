@@ -331,20 +331,12 @@ export class UserService {
       const frontendUrl = process.env.FRONTEND_URL || 'https://superfan.ng';
       const loginUrl = `${frontendUrl.replace(/\/+$/, '')}/sign-in`;
 
-      if (resolvedClerkUserId) {
-        await this.mail.welcomeUserEmail(
-          user.email,
-          user.firstName || 'Superfan',
-          loginUrl,
-          `clerk:${resolvedClerkUserId}`,
-        );
-      } else {
-        // The follow-up Clerk session sync (which has the Clerk id) will send
-        // the welcome email. Sending here with a different key would duplicate it.
-        this.logger.warn(
-          `[UserService] Skipping welcome email for ${user.email}: Clerk user id unavailable`,
-        );
-      }
+      await this.mail.welcomeUserEmail(
+        user.email,
+        user.firstName || 'Superfan',
+        loginUrl,
+        resolvedClerkUserId ? `clerk:${resolvedClerkUserId}` : `user:${user.id}`,
+      );
 
       return {
         message: 'Email verified successfully',

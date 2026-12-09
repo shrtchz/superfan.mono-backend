@@ -101,6 +101,7 @@ export class MailService implements OnModuleInit {
     code: string,
     firstName: string,
     source: 'email-template' | 'social-signup' = 'email-template',
+    idempotencyKey?: string,
   ): Promise<any> {
     this.logger.log('[MailService] verifyEmail called');
     try {
@@ -149,7 +150,7 @@ export class MailService implements OnModuleInit {
       }>`;
 
       const jobId = `verify-${createHash('sha256')
-        .update(`${normalizedEmail}:${code}`)
+        .update(idempotencyKey || `${normalizedEmail}:${code}`)
         .digest('hex')}`;
 
       this.logger.log(`[MailService] Adding 'send_email' job to BullMQ queue "mail" for ${email}...`);
@@ -181,17 +182,11 @@ export class MailService implements OnModuleInit {
     }
   }
 
-  /**
-   * `accountKey` must identify the account (use `clerk:<clerkUserId>`), never
-   * the trigger that happened to call this method. Every caller hashes the same
-   * key so webhook retries, sign-in syncs and OTP verification collapse into a
-   * single welcome email.
-   */
   async welcomeUserEmail(
     email: string,
     firstName: string,
     loginUrl: string | undefined,
-    accountKey: string,
+    idempotencyKey: string,
   ) {
     try {
       const senderEmail =
@@ -209,7 +204,7 @@ export class MailService implements OnModuleInit {
         'https://superfan.ng';
       const resolvedLoginUrl = loginUrl || `${frontendUrl.replace(/\/+$/, '')}/sign-in`;
       const jobId = `welcome-${createHash('sha256')
-        .update(accountKey)
+        .update(idempotencyKey)
         .digest('hex')}`;
 
       this.logger.log(`[MailService] Adding 'send_email' (welcome) job to BullMQ queue "mail" for ${email}...`);

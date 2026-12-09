@@ -1124,13 +1124,6 @@ if (bankTransfer) {
         const resolvedClerkUserId = clerkUser?.id || clerkUserId;
         const publicMetadata = clerkUser?.publicMetadata || {};
 
-        if (!resolvedClerkUserId) {
-          this.logger.log(
-            '[Clerk Webhook] Skipping social welcome email: Clerk user id unavailable.',
-          );
-          return { received: true, handled: false, reason: 'missing_clerk_user_id' };
-        }
-
         if (publicMetadata.welcomeEmailSent) {
           this.logger.log(
             `[Clerk Webhook] Social welcome email already sent for Clerk user "${resolvedClerkUserId}"`,
@@ -1164,23 +1157,27 @@ if (bankTransfer) {
           String(toEmail),
           firstName,
           loginUrl,
-          `clerk:${resolvedClerkUserId}`,
+          resolvedClerkUserId
+            ? `clerk:${resolvedClerkUserId}`
+            : `email:${String(toEmail).trim().toLowerCase()}`,
         );
 
-        try {
-          await this.clerkService.getClient().users.updateUser(
-            String(resolvedClerkUserId),
-            {
-              publicMetadata: {
-                ...publicMetadata,
-                welcomeEmailSent: true,
+        if (resolvedClerkUserId) {
+          try {
+            await this.clerkService.getClient().users.updateUser(
+              String(resolvedClerkUserId),
+              {
+                publicMetadata: {
+                  ...publicMetadata,
+                  welcomeEmailSent: true,
+                },
               },
-            },
-          );
-        } catch (metadataError: any) {
-          this.logger.warn(
-            `[Clerk Webhook] Failed to mark social welcome email as sent: ${metadataError?.message}`,
-          );
+            );
+          } catch (metadataError: any) {
+            this.logger.warn(
+              `[Clerk Webhook] Failed to mark social welcome email as sent: ${metadataError?.message}`,
+            );
+          }
         }
 
         return {
@@ -1225,26 +1222,46 @@ if (bankTransfer) {
         return { received: true, handled: false, reason: 'otp_not_found' };
       }
 
-      // Clerk already delivers its own verification email, so this webhook must
-      // not send a second copy. Only mirror the Clerk-issued OTP on the local
-      // user so the backend fallback works across tabs/browsers.
-      if (isEmailVerified) {
-        this.logger.log(
-          `[Clerk Webhook] "${eventType}" is not a verification email for "${toEmail}"; skipping OTP persistence.`,
-        );
-        return { received: true, handled: false, reason: 'email_already_verified' };
+      // Determine recipient's first name
+      let firstName: string =
+        emailData.data?.first_name ||
+        emailData.data?.firstName ||
+        '';
+
+      if (!firstName) {
+        try {
+          const user = await prisma.user.findFirst({
+            where: { email: { equals: toEmail, mode: 'insensitive' } },
+            select: { firstName: true },
+          });
+          if (user?.firstName) {
+            firstName = user.firstName;
+          }
+        } catch {
+          // ignore lookup error
+        }
       }
 
+      if (!firstName) {
+        firstName = toEmail.split('@')[0] || 'Superfan';
+      }
+
+      this.logger.log('[Clerk Webhook] Queueing Clerk verification email.');
+
+      // Persist the Clerk-issued OTP on the matching local user (if present) so
+      // backend verification fallback still works across tabs/browsers.
       try {
         const resolvedClerkUserId = clerkUser?.id || clerkUserId;
         const normalizedToEmail = String(toEmail).trim().toLowerCase();
         const existingLocalUser = await prisma.user.findFirst({
-          where: {
-            ...(resolvedClerkUserId
-              ? { clerkUserId: String(resolvedClerkUserId) }
-              : { email: { equals: normalizedToEmail, mode: 'insensitive' } }),
-            active: false,
-          },
+          where: resolvedClerkUserId
+            ? {
+                OR: [
+                  { clerkUserId: String(resolvedClerkUserId) },
+                  { email: { equals: normalizedToEmail, mode: 'insensitive' } },
+                ],
+              }
+            : { email: { equals: normalizedToEmail, mode: 'insensitive' } },
           select: { id: true },
         });
         if (existingLocalUser) {
@@ -1262,12 +1279,28 @@ if (bankTransfer) {
         );
       }
 
+      const verificationSource = isSocialUser ? 'social-signup' : 'email-template';
+      const idempotencyKey =
+        emailData.id ||
+        emailData.data?.id ||
+        `${String(toEmail).trim().toLowerCase()}:${otpCode}`;
+
+      const job = await this.mailService.verifyEmail(
+        toEmail,
+        otpCode,
+        firstName,
+        verificationSource,
+        String(idempotencyKey),
+      );
+
+      this.logger.log(`[Clerk Webhook] mailService.verifyEmail completed. BullMQ Job ID: ${job?.id || 'queued'}`);
+
       return {
         received: true,
         handled: true,
         event: eventType,
         to: toEmail,
-        deliveredBy: 'clerk',
+        jobId: job?.id,
       };
     }
 
@@ -1301,15 +1334,6 @@ if (bankTransfer) {
         return { received: true, handled: false, reason: 'admin_account' };
       }
 
-      // Password signups are auto-verified in Clerk by the Backend API, but the
-      // app only activates them after the local OTP check. Welcome them only
-      // once that verification has happened (social signups are pre-verified by
-      // their provider).
-      const externalAccounts: any[] =
-        userData.external_accounts || userData.externalAccounts || [];
-      const isSocialUser = externalAccounts.length > 0;
-      let localIsActive = false;
-
       if (toEmail) {
         try {
           const [dbAdmin, pendingInvite] = await Promise.all([
@@ -1317,7 +1341,6 @@ if (bankTransfer) {
               where: { email: { equals: toEmail, mode: 'insensitive' } },
               select: {
                 roleName: true,
-                active: true,
                 admin: { select: { id: true } },
                 subAdmin: { select: { id: true } },
               },
@@ -1327,7 +1350,6 @@ if (bankTransfer) {
               select: { id: true },
             }),
           ]);
-          localIsActive = Boolean(dbAdmin?.active);
           const role = String(dbAdmin?.roleName || '').toLowerCase();
           if (
             pendingInvite ||
@@ -1343,13 +1365,6 @@ if (bankTransfer) {
         } catch {
           // ignore lookup error
         }
-      }
-
-      if (!isSocialUser && !localIsActive) {
-        this.logger.log(
-          `[Clerk Webhook] Skipping welcome email until OTP verification completes: email="${toEmail}"`,
-        );
-        return { received: true, handled: false, reason: 'awaiting_email_verification' };
       }
 
       if (publicMetadata.welcomeEmailSent) {
@@ -1381,20 +1396,17 @@ if (bankTransfer) {
       const frontendUrl = process.env.FRONTEND_URL || 'https://superfan.ng';
       const loginUrl = `${frontendUrl.replace(/\/+$/, '')}/sign-in`;
 
-      if (!clerkUserId) {
-        this.logger.log('[Clerk Webhook] Skipping welcome email: missing Clerk user id.');
-        return { received: true, handled: false, reason: 'missing_clerk_user_id' };
-      }
-
       this.logger.log(`[Clerk Webhook] Queueing welcome email for ${toEmail}...`);
       const job = await this.mailService.welcomeUserEmail(
         toEmail,
         firstName,
         loginUrl,
-        `clerk:${clerkUserId}`,
+        clerkUserId
+          ? `clerk:${clerkUserId}`
+          : `email:${toEmail.trim().toLowerCase()}`,
       );
 
-      if (this.clerkService) {
+      if (clerkUserId && this.clerkService) {
         try {
           await this.clerkService.getClient().users.updateUser(clerkUserId, {
             publicMetadata: {
