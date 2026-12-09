@@ -72,4 +72,35 @@ describe('MailService admin invitation labels', () => {
       expect.any(Object),
     );
   });
+
+  it('uses a retained stable job id to deduplicate welcome emails per account', async () => {
+    await service.welcomeUserEmail(
+      'member@example.com',
+      'Member',
+      'https://app.example.com/sign-in',
+      'clerk:user_123',
+    );
+    await service.welcomeUserEmail(
+      'member@example.com',
+      'Member',
+      'https://app.example.com/sign-in',
+      'clerk:user_123',
+    );
+
+    expect(queue.add).toHaveBeenCalledWith(
+      'send_email',
+      expect.objectContaining({
+        to: 'member@example.com',
+        subject: 'Welcome to Superfan!',
+      }),
+      expect.objectContaining({
+        jobId: expect.stringMatching(/^welcome-[a-f0-9]{64}$/),
+        removeOnComplete: false,
+      }),
+    );
+    const firstJobId = queue.add.mock.calls[0][2].jobId;
+    const secondJobId = queue.add.mock.calls[1][2].jobId;
+    expect(secondJobId).toBe(firstJobId);
+    expect(queue.add.mock.calls[0][2].removeOnComplete).toBe(false);
+  });
 });

@@ -1006,13 +1006,13 @@ export class TaskService {
    * - status SIGNED_UP           → "pending"   (referee joined but hasn't completed a test yet)
    * - status FIRST_TEST_COMPLETED → "completed"
    *
-   * Bonus amounts per referral (referrer perspective):
-  *   sign-up bonus: signupRewardGiven ? ₦20 : 0
-   *   first-test bonus: testRewardGiven ? ₦10 : 0  (pending if not yet given)
+   * Bonus amounts are converted from points using the active platform rate.
    */
   async getMyReferralSummary(userId: number) {
-    const REFERRER_SIGNUP_BONUS = 20;   // ₦ credited on referee sign-up
-    const REFERRER_TEST_BONUS   = 10;   // ₦ credited when referee completes first test
+    const [referrerSignupBonus, referrerTestBonus] = await Promise.all([
+      this.pointsConversionUtil.pointsToNaira(20000),
+      this.pointsConversionUtil.pointsToNaira(10000),
+    ]);
 
     const referrals = await prisma.referral.findMany({
       where: { referrerId: userId },
@@ -1034,9 +1034,9 @@ export class TaskService {
     const list = referrals.map((r) => {
       const isCompleted = r.status === 'FIRST_TEST_COMPLETED';
       const earned =
-        (r.signupRewardGiven ? REFERRER_SIGNUP_BONUS : 0) +
-        (r.testRewardGiven   ? REFERRER_TEST_BONUS   : 0);
-      const pending = isCompleted ? 0 : REFERRER_TEST_BONUS;
+        (r.signupRewardGiven ? referrerSignupBonus : 0) +
+        (r.testRewardGiven ? referrerTestBonus : 0);
+      const pending = isCompleted ? 0 : referrerTestBonus;
 
       return {
         id: r.id,
@@ -1061,8 +1061,10 @@ export class TaskService {
       ? Math.round(totalEarned / totalReferrals)
       : 0;
 
-    const signupTotal     = referrals.filter((r) => r.signupRewardGiven).length * REFERRER_SIGNUP_BONUS;
-    const completionTotal = referrals.filter((r) => r.testRewardGiven).length   * REFERRER_TEST_BONUS;
+    const signupCount = referrals.filter((r) => r.signupRewardGiven).length;
+    const completionCount = referrals.filter((r) => r.testRewardGiven).length;
+    const signupTotal = signupCount * referrerSignupBonus;
+    const completionTotal = completionCount * referrerTestBonus;
 
     return {
       totalReferrals,
@@ -1071,13 +1073,13 @@ export class TaskService {
       avgPerReferral,
       earningsBreakdown: {
         signupBonuses: {
-          count: referrals.filter((r) => r.signupRewardGiven).length,
-          amountEach: REFERRER_SIGNUP_BONUS,
+          count: signupCount,
+          amountEach: referrerSignupBonus,
           total: signupTotal,
         },
         completionBonuses: {
-          count: referrals.filter((r) => r.testRewardGiven).length,
-          amountEach: REFERRER_TEST_BONUS,
+          count: completionCount,
+          amountEach: referrerTestBonus,
           total: completionTotal,
         },
       },

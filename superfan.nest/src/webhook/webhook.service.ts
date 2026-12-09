@@ -1064,8 +1064,8 @@ if (bankTransfer) {
         return { received: true, handled: false, reason: 'missing_email' };
       }
 
-      // OAuth/social users are verified by the provider. Do not send the
-      // local OTP verification template to X/Twitter or other social users.
+      // Verified social emails get the welcome template; newly added, unverified
+      // addresses still need the OTP verification template.
       let clerkUser: any = null;
       const clerkUserId =
         emailData.user_id ||
@@ -1102,7 +1102,25 @@ if (bankTransfer) {
           provider === 'x',
       );
 
-      if (isSocialUser) {
+      const emailAddressId =
+        emailData.email_address_id ||
+        emailData.emailAddressId ||
+        emailData.data?.email_address_id ||
+        emailData.data?.emailAddressId;
+      const matchingEmailAddress =
+        (emailAddressId &&
+          clerkUser?.emailAddresses?.find(
+            (address: any) => address.id === emailAddressId,
+          )) ||
+        clerkUser?.emailAddresses?.find(
+          (address: any) =>
+            String(address.emailAddress || address.email_address || '').toLowerCase() ===
+            String(toEmail).toLowerCase(),
+        );
+      const isEmailVerified =
+        matchingEmailAddress?.verification?.status === 'verified';
+
+      if (isSocialUser && isEmailVerified) {
         const resolvedClerkUserId = clerkUser?.id || clerkUserId;
         const publicMetadata = clerkUser?.publicMetadata || {};
 
@@ -1139,6 +1157,9 @@ if (bankTransfer) {
           String(toEmail),
           firstName,
           loginUrl,
+          resolvedClerkUserId
+            ? `clerk:${resolvedClerkUserId}`
+            : `email:${String(toEmail).trim().toLowerCase()}`,
         );
 
         if (resolvedClerkUserId) {
@@ -1328,7 +1349,14 @@ if (bankTransfer) {
       const loginUrl = `${frontendUrl.replace(/\/+$/, '')}/sign-in`;
 
       this.logger.log(`[Clerk Webhook] Queueing welcome email for ${toEmail}...`);
-      const job = await this.mailService.welcomeUserEmail(toEmail, firstName, loginUrl);
+      const job = await this.mailService.welcomeUserEmail(
+        toEmail,
+        firstName,
+        loginUrl,
+        clerkUserId
+          ? `clerk:${clerkUserId}`
+          : `email:${toEmail.trim().toLowerCase()}`,
+      );
 
       if (clerkUserId && this.clerkService) {
         try {

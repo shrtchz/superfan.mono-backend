@@ -34,6 +34,7 @@ import {
 import { WalletService } from '../wallet/wallet.service';
 import {
   AuthDto,
+  ForgotPasswordDto,
   KycDto,
   LoginDto,
   ResendVerificationDto,
@@ -110,6 +111,24 @@ export class UserController {
   @HttpCode(HttpStatus.OK)
   async loginUser(@Body() dto: LoginDto, @RealIp() ip: string) {
     return this.userService.signinUser(dto, ip);
+  }
+
+  @Public()
+  @Post('/forgot-password')
+  @HttpCode(HttpStatus.OK)
+  async forgotPassword(@Body() dto: ForgotPasswordDto) {
+    return this.userService.forgotPassword(dto.email);
+  }
+
+  @Public()
+  @Post('/reset-password')
+  @HttpCode(HttpStatus.OK)
+  async resetPassword(@Body() dto: ResetPasswordDto) {
+    return this.userService.resetPassword(
+      dto.email,
+      dto.resetToken,
+      dto.newPassword,
+    );
   }
 
   @Public()
