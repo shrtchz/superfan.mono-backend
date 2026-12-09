@@ -1101,6 +1101,9 @@ if (bankTransfer) {
           provider === 'twitter' ||
           provider === 'x',
       );
+      const isTikTokUser = socialProviderNames.some((provider) =>
+        provider.includes('tiktok'),
+      );
 
       const emailAddressId =
         emailData.email_address_id ||
@@ -1225,15 +1228,61 @@ if (bankTransfer) {
         return { received: true, handled: false, reason: 'otp_not_found' };
       }
 
-      // Clerk already delivers its own verification email, so this webhook must
-      // not send a second copy. Only mirror the Clerk-issued OTP on the local
-      // user so the backend fallback works across tabs/browsers.
       if (isEmailVerified) {
         this.logger.log(
           `[Clerk Webhook] "${eventType}" is not a verification email for "${toEmail}"; skipping OTP persistence.`,
         );
         return { received: true, handled: false, reason: 'email_already_verified' };
       }
+
+      // Only TikTok social signups need an app-sent code: TikTok OAuth returns
+      // no email, so the user adds one and this app delivers the code. Normal
+      // email/password signups resolve to a non-TikTok Clerk user and return
+      // here, which is what prevents the duplicate "Verify your email" sends.
+      const providerResolved = Boolean(clerkUser);
+      if (providerResolved && !isTikTokUser) {
+        this.logger.log(
+          `[Clerk Webhook] Skipping verification email for non-TikTok account: "${toEmail}"`,
+        );
+        return {
+          received: true,
+          handled: false,
+          reason: 'verification_email_not_required',
+          deliveredBy: 'clerk',
+        };
+      }
+
+      if (!providerResolved) {
+        this.logger.warn(
+          `[Clerk Webhook] Clerk user unresolved for "${toEmail}"; treating as an in-progress social signup.`,
+        );
+      }
+
+      let firstName: string =
+        emailData.data?.first_name ||
+        emailData.data?.firstName ||
+        clerkUser?.firstName ||
+        '';
+
+      if (!firstName) {
+        try {
+          const user = await prisma.user.findFirst({
+            where: { email: { equals: toEmail, mode: 'insensitive' } },
+            select: { firstName: true },
+          });
+          if (user?.firstName) {
+            firstName = user.firstName;
+          }
+        } catch {
+          // ignore lookup error
+        }
+      }
+
+      if (!firstName) {
+        firstName = String(toEmail).split('@')[0] || 'Superfan';
+      }
+
+      this.logger.log('[Clerk Webhook] Queueing TikTok verification email.');
 
       try {
         const resolvedClerkUserId = clerkUser?.id || clerkUserId;
@@ -1262,12 +1311,24 @@ if (bankTransfer) {
         );
       }
 
+      const job = await this.mailService.verifyEmail(
+        toEmail,
+        otpCode,
+        firstName,
+        'social-signup',
+      );
+
+      this.logger.log(
+        `[Clerk Webhook] Verification email queued. BullMQ Job ID: ${job?.id || 'queued'}`,
+      );
+
       return {
         received: true,
         handled: true,
         event: eventType,
         to: toEmail,
-        deliveredBy: 'clerk',
+        template: 'verify-email',
+        jobId: job?.id,
       };
     }
 

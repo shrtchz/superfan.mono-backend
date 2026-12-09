@@ -20,7 +20,7 @@ const mockPrisma = prisma as unknown as {
 
 describe('MonnifyWebhookService Clerk email routing', () => {
   beforeEach(() => {
-    jest.clearAllMocks();
+    jest.resetAllMocks();
   });
 
   it('sends one welcome instead of a verification email for an X/Twitter user', async () => {
@@ -89,13 +89,13 @@ describe('MonnifyWebhookService Clerk email routing', () => {
     );
   });
 
-  it('persists a Clerk OTP for an unverified social email without sending a duplicate email', async () => {
+  it('sends the verification email for an unverified TikTok email', async () => {
     mockPrisma.user.findFirst.mockResolvedValue({ id: 7 });
     mockPrisma.user.update.mockResolvedValue({ id: 7 });
 
     const mailService = {
       welcomeUserEmail: jest.fn(),
-      verifyEmail: jest.fn(),
+      verifyEmail: jest.fn().mockResolvedValue({ id: 'verification-job' }),
     };
     const clerkService = {
       findByEmail: jest.fn().mockResolvedValue({
@@ -131,9 +131,14 @@ describe('MonnifyWebhookService Clerk email routing', () => {
       },
     });
 
-    // Clerk already delivered this email; forwarding it here caused duplicates.
-    expect(mailService.verifyEmail).not.toHaveBeenCalled();
     expect(mailService.welcomeUserEmail).not.toHaveBeenCalled();
+    expect(mailService.verifyEmail).toHaveBeenCalledTimes(1);
+    expect(mailService.verifyEmail).toHaveBeenCalledWith(
+      'alex@example.com',
+      '654321',
+      'Alex',
+      'social-signup',
+    );
     expect(mockPrisma.user.update).toHaveBeenCalledWith({
       where: { id: 7 },
       data: {
@@ -145,11 +150,105 @@ describe('MonnifyWebhookService Clerk email routing', () => {
       expect.objectContaining({
         handled: true,
         event: 'email.created',
-        deliveredBy: 'clerk',
+        template: 'verify-email',
+        jobId: 'verification-job',
       }),
     );
     expect(result).not.toHaveProperty('otp');
-    expect(result).not.toHaveProperty('jobId');
+  });
+
+  it('does not send a verification email for a non-TikTok social account', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue({ id: 7 });
+
+    const mailService = {
+      welcomeUserEmail: jest.fn(),
+      verifyEmail: jest.fn(),
+    };
+    const clerkService = {
+      findByEmail: jest.fn().mockResolvedValue({
+        id: 'user_x',
+        firstName: 'Alex',
+        publicMetadata: {},
+        externalAccounts: [{ provider: 'oauth_x' }],
+        emailAddresses: [
+          {
+            id: 'email_x',
+            emailAddress: 'alex@example.com',
+            verification: { status: 'unverified' },
+          },
+        ],
+      }),
+      getClient: jest.fn(),
+    };
+
+    const service = new MonnifyWebhookService(
+      {} as any,
+      {} as any,
+      {} as any,
+      mailService as any,
+      clerkService as any,
+    );
+
+    const result = await service.handleClerkWebhookEvent({
+      type: 'email.created',
+      data: {
+        to_email_address: 'alex@example.com',
+        email_address_id: 'email_x',
+        otp_code: '111111',
+      },
+    });
+
+    expect(mailService.verifyEmail).not.toHaveBeenCalled();
+    expect(mockPrisma.user.update).not.toHaveBeenCalled();
+    expect(result).toEqual(
+      expect.objectContaining({
+        handled: false,
+        reason: 'verification_email_not_required',
+      }),
+    );
+  });
+
+  it('sends a verification email when an in-progress signup has no Clerk user yet', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(null);
+
+    const mailService = {
+      welcomeUserEmail: jest.fn(),
+      verifyEmail: jest.fn().mockResolvedValue({ id: 'verification-job' }),
+    };
+    const clerkService = {
+      findByEmail: jest.fn().mockResolvedValue(null),
+      getClient: jest.fn(),
+    };
+
+    const service = new MonnifyWebhookService(
+      {} as any,
+      {} as any,
+      {} as any,
+      mailService as any,
+      clerkService as any,
+    );
+
+    const result = await service.handleClerkWebhookEvent({
+      type: 'email.created',
+      data: {
+        to_email_address: 'new-tiktok@example.com',
+        otp_code: '222222',
+      },
+    });
+
+    expect(mailService.verifyEmail).toHaveBeenCalledWith(
+      'new-tiktok@example.com',
+      '222222',
+      'new-tiktok',
+      'social-signup',
+    );
+    expect(result).toEqual(
+      expect.objectContaining({
+        handled: true,
+        template: 'verify-email',
+        jobId: 'verification-job',
+      }),
+    );
   });
 
   it('does not send a welcome email before a password signup completes OTP verification', async () => {
