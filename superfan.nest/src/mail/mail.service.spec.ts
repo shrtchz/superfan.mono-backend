@@ -73,7 +73,7 @@ describe('MailService admin invitation labels', () => {
     );
   });
 
-  it('omits verify_url for Clerk social-signup verification codes so users verify in their active signup tab', async () => {
+  it('routes Clerk verification codes through the Clerk signup flow', async () => {
     jest.spyOn(prisma.user, 'findFirst').mockResolvedValue(null);
     jest.spyOn(prisma.subAdminInvite, 'findFirst').mockResolvedValue(null);
     config.get.mockImplementation((key: string) =>
@@ -91,8 +91,8 @@ describe('MailService admin invitation labels', () => {
       'send_email',
       expect.objectContaining({
         context: expect.objectContaining({
-          verify_url: undefined,
-          code: '123456',
+          verify_url:
+            'https://app.example.com/verify-email?email=member%40example.com&source=social-signup',
         }),
       }),
       expect.any(Object),

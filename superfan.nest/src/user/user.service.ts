@@ -241,8 +241,9 @@ export class UserService {
 
   async verifyEmailCode(dto: VerifyEmailDto): Promise<any> {
     try {
-      const user = await prisma.user.findUnique({
-        where: { email: dto.email },
+      const normalizedEmail = String(dto.email || '').trim().toLowerCase();
+      const user = await prisma.user.findFirst({
+        where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
       });
 
       if (!user) {
@@ -253,18 +254,44 @@ export class UserService {
         throw new ForbiddenException('Invalid verification code');
       }
 
-      if (user.verificationCodeExpiry <= new Date()) {
+      if (!user.verificationCodeExpiry || user.verificationCodeExpiry <= new Date()) {
         throw new ForbiddenException('Verification code has expired');
       }
 
       await prisma.user.update({
-        where: { email: dto.email },
+        where: { id: user.id },
         data: {
           active: true,
           verificationCode: null,
           verificationCodeExpiry: null,
         },
       });
+
+      // Keep Clerk in sync when verification happens from a new tab/browser via backend OTP.
+      try {
+        const clerkClient = this.clerkService.getClient();
+        const clerkUser = user.clerkUserId
+          ? await clerkClient.users.getUser(user.clerkUserId)
+          : await this.clerkService.findByEmail(user.email);
+        const matchingEmail = clerkUser?.emailAddresses?.find(
+          (address) =>
+            String(address.emailAddress || '').toLowerCase() === normalizedEmail,
+        );
+        if (
+          matchingEmail?.id &&
+          matchingEmail.verification?.status !== 'verified'
+        ) {
+          await clerkClient.emailAddresses.updateEmailAddress(matchingEmail.id, {
+            verified: true,
+            primary: true,
+          });
+        }
+      } catch (clerkSyncError: any) {
+        console.warn(
+          '[UserService] Failed to sync email verification to Clerk (non-fatal):',
+          clerkSyncError?.message || clerkSyncError,
+        );
+      }
 
       // Call userRegistered after signup
       await this.taskService.userRegistered({
@@ -278,10 +305,10 @@ export class UserService {
       const loginUrl = `${frontendUrl.replace(/\/+$/, '')}/sign-in`;
 
       await this.mail.welcomeUserEmail(
-        dto.email,
+        user.email,
         user.firstName || 'Superfan',
         loginUrl,
-        `user:${user.id}`,
+        user.clerkUserId ? `clerk:${user.clerkUserId}` : `user:${user.id}`,
       );
 
       return { message: 'Email verified successfully', id: user.id };
