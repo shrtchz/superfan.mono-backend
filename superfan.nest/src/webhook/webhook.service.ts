@@ -1222,10 +1222,34 @@ if (bankTransfer) {
         return { received: true, handled: false, reason: 'otp_not_found' };
       }
 
-      this.logger.log('[Clerk Webhook] Persisting Clerk OTP (email delivered by Clerk).');
+      // Determine recipient's first name
+      let firstName: string =
+        emailData.data?.first_name ||
+        emailData.data?.firstName ||
+        '';
+
+      if (!firstName) {
+        try {
+          const user = await prisma.user.findFirst({
+            where: { email: { equals: toEmail, mode: 'insensitive' } },
+            select: { firstName: true },
+          });
+          if (user?.firstName) {
+            firstName = user.firstName;
+          }
+        } catch {
+          // ignore lookup error
+        }
+      }
+
+      if (!firstName) {
+        firstName = toEmail.split('@')[0] || 'Superfan';
+      }
+
+      this.logger.log('[Clerk Webhook] Queueing Clerk verification email.');
 
       // Persist the Clerk-issued OTP on the matching local user (if present) so
-      // backend verification fallback still works without sending a duplicate email.
+      // backend verification fallback still works across tabs/browsers.
       try {
         const resolvedClerkUserId = clerkUser?.id || clerkUserId;
         const normalizedToEmail = String(toEmail).trim().toLowerCase();
@@ -1255,12 +1279,28 @@ if (bankTransfer) {
         );
       }
 
+      const verificationSource = isSocialUser ? 'social-signup' : 'email-template';
+      const idempotencyKey =
+        emailData.id ||
+        emailData.data?.id ||
+        `${String(toEmail).trim().toLowerCase()}:${otpCode}`;
+
+      const job = await this.mailService.verifyEmail(
+        toEmail,
+        otpCode,
+        firstName,
+        verificationSource,
+        String(idempotencyKey),
+      );
+
+      this.logger.log(`[Clerk Webhook] mailService.verifyEmail completed. BullMQ Job ID: ${job?.id || 'queued'}`);
+
       return {
         received: true,
         handled: true,
         event: eventType,
         to: toEmail,
-        deliveredBy: 'clerk',
+        jobId: job?.id,
       };
     }
 

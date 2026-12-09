@@ -101,6 +101,7 @@ export class MailService implements OnModuleInit {
     code: string,
     firstName: string,
     source: 'email-template' | 'social-signup' = 'email-template',
+    idempotencyKey?: string,
   ): Promise<any> {
     this.logger.log('[MailService] verifyEmail called');
     try {
@@ -148,6 +149,10 @@ export class MailService implements OnModuleInit {
         'admin@superfan.ng'
       }>`;
 
+      const jobId = `verify-${createHash('sha256')
+        .update(idempotencyKey || `${normalizedEmail}:${code}`)
+        .digest('hex')}`;
+
       this.logger.log(`[MailService] Adding 'send_email' job to BullMQ queue "mail" for ${email}...`);
       const job = await this.mailQueue.add(
         'send_email',
@@ -164,6 +169,9 @@ export class MailService implements OnModuleInit {
             type: 'exponential',
             delay: 10000,
           },
+          jobId,
+          // Keep completed verification jobs for the 10-minute OTP window to deduplicate webhook retries.
+          removeOnComplete: { age: 600 },
         },
       );
       this.logger.log(`[MailService] Successfully queued 'send_email' job with ID: ${job?.id}`);
