@@ -96,7 +96,12 @@ export class MailService implements OnModuleInit {
     }
   }
 
-  async verifyEmail(email: string, code: string, firstName: string): Promise<any> {
+  async verifyEmail(
+    email: string,
+    code: string,
+    firstName: string,
+    source: 'email-template' | 'social-signup' = 'email-template',
+  ): Promise<any> {
     this.logger.log('[MailService] verifyEmail called');
     try {
       const normalizedEmail = String(email || '').trim().toLowerCase();
@@ -136,7 +141,7 @@ export class MailService implements OnModuleInit {
         this.configService.get<string>('FRONTEND_URL') ||
         process.env.FRONTEND_URL ||
         'https://superfan.ng';
-      const verify_url = `${frontendUrl.replace(/\/+$/, '')}/verify-email?email=${encodeURIComponent(email)}&source=email-template`;
+      const verify_url = `${frontendUrl.replace(/\/+$/, '')}/verify-email?email=${encodeURIComponent(email)}&source=${source}`;
       const sender = `Superfan <${
         this.configService.get<string>('LOCAL_SENDER_EMAIL') ||
         this.configService.get<string>('PROD_SENDER_EMAIL') ||

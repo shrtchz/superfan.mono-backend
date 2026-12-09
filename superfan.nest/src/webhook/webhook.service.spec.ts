@@ -117,7 +117,9 @@ describe('MonnifyWebhookService Clerk social email routing', () => {
       'alex@example.com',
       '654321',
       'alex',
+      'social-signup',
     );
+    expect(result).not.toHaveProperty('otp');
     expect(result).toEqual(
       expect.objectContaining({
         handled: true,
