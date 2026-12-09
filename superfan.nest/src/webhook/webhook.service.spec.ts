@@ -113,17 +113,13 @@ describe('MonnifyWebhookService Clerk social email routing', () => {
     });
 
     expect(mailService.welcomeUserEmail).not.toHaveBeenCalled();
-    expect(mailService.verifyEmail).toHaveBeenCalledWith(
-      'alex@example.com',
-      '654321',
-      'alex',
-      'social-signup',
-    );
+    expect(mailService.verifyEmail).not.toHaveBeenCalled();
     expect(result).not.toHaveProperty('otp');
     expect(result).toEqual(
       expect.objectContaining({
         handled: true,
         event: 'email.created',
+        deliveredBy: 'clerk',
       }),
     );
   });

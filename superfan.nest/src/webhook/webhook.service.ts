@@ -1194,6 +1194,7 @@ if (bankTransfer) {
       // Extract 6-digit OTP code from data object, subject, or text body
       let otpCode: string | undefined =
         emailData.data?.otp_code ||
+        emailData.otp_code ||
         emailData.data?.otp ||
         emailData.data?.code ||
         emailData.otp ||
@@ -1221,34 +1222,10 @@ if (bankTransfer) {
         return { received: true, handled: false, reason: 'otp_not_found' };
       }
 
-      // Determine recipient's first name
-      let firstName: string =
-        emailData.data?.first_name ||
-        emailData.data?.firstName ||
-        '';
-
-      if (!firstName) {
-        try {
-          const user = await prisma.user.findFirst({
-            where: { email: { equals: toEmail, mode: 'insensitive' } },
-            select: { firstName: true },
-          });
-          if (user?.firstName) {
-            firstName = user.firstName;
-          }
-        } catch {
-          // ignore lookup error
-        }
-      }
-
-      if (!firstName) {
-        firstName = toEmail.split('@')[0] || 'Superfan';
-      }
-
-      this.logger.log('[Clerk Webhook] Queueing Clerk verification email.');
+      this.logger.log('[Clerk Webhook] Persisting Clerk OTP (email delivered by Clerk).');
 
       // Persist the Clerk-issued OTP on the matching local user (if present) so
-      // clicking "Verify My Email" into a new tab/browser can still verify via /user/verify-email.
+      // backend verification fallback still works without sending a duplicate email.
       try {
         const resolvedClerkUserId = clerkUser?.id || clerkUserId;
         const normalizedToEmail = String(toEmail).trim().toLowerCase();
@@ -1278,16 +1255,13 @@ if (bankTransfer) {
         );
       }
 
-      const job = await this.mailService.verifyEmail(
-        toEmail,
-        otpCode,
-        firstName,
-        'social-signup',
-      );
-
-      this.logger.log(`[Clerk Webhook] mailService.verifyEmail completed. BullMQ Job ID: ${job?.id || 'queued'}`);
-
-      return { received: true, handled: true, event: eventType, to: toEmail, jobId: job?.id };
+      return {
+        received: true,
+        handled: true,
+        event: eventType,
+        to: toEmail,
+        deliveredBy: 'clerk',
+      };
     }
 
     if (eventType === 'user.created' || eventType === 'user.updated') {

@@ -268,11 +268,22 @@ export class UserService {
       });
 
       // Keep Clerk in sync when verification happens from a new tab/browser via backend OTP.
+      let resolvedClerkUserId = user.clerkUserId || null;
+      let clerkSignInToken: string | null = null;
       try {
         const clerkClient = this.clerkService.getClient();
-        const clerkUser = user.clerkUserId
-          ? await clerkClient.users.getUser(user.clerkUserId)
+        const clerkUser = resolvedClerkUserId
+          ? await clerkClient.users.getUser(resolvedClerkUserId)
           : await this.clerkService.findByEmail(user.email);
+        if (clerkUser?.id) {
+          resolvedClerkUserId = clerkUser.id;
+          if (!user.clerkUserId) {
+            await prisma.user.update({
+              where: { id: user.id },
+              data: { clerkUserId: clerkUser.id },
+            });
+          }
+        }
         const matchingEmail = clerkUser?.emailAddresses?.find(
           (address) =>
             String(address.emailAddress || '').toLowerCase() === normalizedEmail,
@@ -285,6 +296,11 @@ export class UserService {
             verified: true,
             primary: true,
           });
+        }
+        if (resolvedClerkUserId) {
+          clerkSignInToken = await this.clerkService.createSignInTicket(
+            resolvedClerkUserId,
+          );
         }
       } catch (clerkSyncError: any) {
         console.warn(
@@ -308,10 +324,14 @@ export class UserService {
         user.email,
         user.firstName || 'Superfan',
         loginUrl,
-        user.clerkUserId ? `clerk:${user.clerkUserId}` : `user:${user.id}`,
+        resolvedClerkUserId ? `clerk:${resolvedClerkUserId}` : `user:${user.id}`,
       );
 
-      return { message: 'Email verified successfully', id: user.id };
+      return {
+        message: 'Email verified successfully',
+        id: user.id,
+        ...(clerkSignInToken ? { clerkSignInToken } : {}),
+      };
     } catch (error) {
       console.error('Email verification error:', error);
       throw new InternalServerErrorException(
@@ -880,9 +900,12 @@ export class UserService {
     }
 
     if (!user.active) {
-      throw new ForbiddenException(
-        'Please verify your email address before signing in.',
-      );
+      throw new ForbiddenException({
+        code: 'EMAIL_NOT_VERIFIED',
+        message: 'Please verify your email address before signing in.',
+        email: user.email,
+        login_method: user.login_method,
+      });
     }
 
     const clerkUserId =
