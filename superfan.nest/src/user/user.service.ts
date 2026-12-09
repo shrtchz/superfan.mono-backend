@@ -134,6 +134,11 @@ export class UserService {
       }
 
       // Create user in Clerk first
+      const normalizedPhone = dto.phone?.replace(/[\s\-()]/g, '').trim();
+      const clerkPhoneNumber =
+        normalizedPhone && /^\+[1-9]\d{6,14}$/.test(normalizedPhone)
+          ? normalizedPhone
+          : undefined;
       let createdClerkUserId: string;
       try {
         const createdClerkUser = await this.clerkService.getClient().users.createUser({
@@ -142,13 +147,16 @@ export class UserService {
           username: dto.username,
           firstName: dto.firstName,
           lastName: dto.lastName || '',
-          ...(dto.phone && { phoneNumber: [dto.phone] }),
+          ...(clerkPhoneNumber ? { phoneNumber: [clerkPhoneNumber] } : {}),
         });
         createdClerkUserId = createdClerkUser.id;
       } catch (err: any) {
         console.error('Failed to create user in Clerk:', err);
         throw new ForbiddenException(
-          err.errors?.[0]?.message || err.message || 'Failed to create user in Clerk'
+          err.errors?.[0]?.longMessage ||
+            err.errors?.[0]?.message ||
+            err.message ||
+            'Failed to create user in Clerk'
         );
       }
 
