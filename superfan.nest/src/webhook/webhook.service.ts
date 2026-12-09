@@ -1247,6 +1247,37 @@ if (bankTransfer) {
 
       this.logger.log('[Clerk Webhook] Queueing Clerk verification email.');
 
+      // Persist the Clerk-issued OTP on the matching local user (if present) so
+      // clicking "Verify My Email" into a new tab/browser can still verify via /user/verify-email.
+      try {
+        const resolvedClerkUserId = clerkUser?.id || clerkUserId;
+        const normalizedToEmail = String(toEmail).trim().toLowerCase();
+        const existingLocalUser = await prisma.user.findFirst({
+          where: resolvedClerkUserId
+            ? {
+                OR: [
+                  { clerkUserId: String(resolvedClerkUserId) },
+                  { email: { equals: normalizedToEmail, mode: 'insensitive' } },
+                ],
+              }
+            : { email: { equals: normalizedToEmail, mode: 'insensitive' } },
+          select: { id: true },
+        });
+        if (existingLocalUser) {
+          await prisma.user.update({
+            where: { id: existingLocalUser.id },
+            data: {
+              verificationCode: String(otpCode),
+              verificationCodeExpiry: new Date(Date.now() + 10 * 60 * 1000),
+            },
+          });
+        }
+      } catch (otpPersistError: any) {
+        this.logger.warn(
+          `[Clerk Webhook] Could not persist OTP on local user for "${toEmail}": ${otpPersistError?.message}`,
+        );
+      }
+
       const job = await this.mailService.verifyEmail(
         toEmail,
         otpCode,

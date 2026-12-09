@@ -141,12 +141,7 @@ export class MailService implements OnModuleInit {
         this.configService.get<string>('FRONTEND_URL') ||
         process.env.FRONTEND_URL ||
         'https://superfan.ng';
-      // Clerk social-signup OTPs are bound to the active browser's Clerk SignUp/session;
-      // opening a new tab via verify_url loses that Clerk client state and triggers captcha_missing_token.
-      const verify_url =
-        source === 'social-signup'
-          ? undefined
-          : `${frontendUrl.replace(/\/+$/, '')}/verify-email?email=${encodeURIComponent(email)}&source=${source}`;
+      const verify_url = `${frontendUrl.replace(/\/+$/, '')}/verify-email?email=${encodeURIComponent(email)}&source=${source}`;
       const sender = `Superfan <${
         this.configService.get<string>('LOCAL_SENDER_EMAIL') ||
         this.configService.get<string>('PROD_SENDER_EMAIL') ||
