@@ -73,6 +73,32 @@ describe('MailService admin invitation labels', () => {
     );
   });
 
+  it('routes Clerk verification codes through the Clerk signup flow', async () => {
+    jest.spyOn(prisma.user, 'findFirst').mockResolvedValue(null);
+    jest.spyOn(prisma.subAdminInvite, 'findFirst').mockResolvedValue(null);
+    config.get.mockImplementation((key: string) =>
+      key === 'FRONTEND_URL' ? 'https://app.example.com/' : undefined,
+    );
+
+    await service.verifyEmail(
+      'member@example.com',
+      '123456',
+      'Member',
+      'social-signup',
+    );
+
+    expect(queue.add).toHaveBeenCalledWith(
+      'send_email',
+      expect.objectContaining({
+        context: expect.objectContaining({
+          verify_url:
+            'https://app.example.com/verify-email?email=member%40example.com&source=social-signup',
+        }),
+      }),
+      expect.any(Object),
+    );
+  });
+
   it('uses a retained stable job id to deduplicate welcome emails per account', async () => {
     await service.welcomeUserEmail(
       'member@example.com',

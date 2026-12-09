@@ -1064,8 +1064,8 @@ if (bankTransfer) {
         return { received: true, handled: false, reason: 'missing_email' };
       }
 
-      // Verified social emails get the welcome template; newly added, unverified
-      // addresses still need the OTP verification template.
+      // Verified social emails get the welcome template; unverified Clerk
+      // addresses must continue through Clerk's verification flow.
       let clerkUser: any = null;
       const clerkUserId =
         emailData.user_id ||
@@ -1216,7 +1216,7 @@ if (bankTransfer) {
 
       if (!otpCode) {
         this.logger.warn(
-          `[Clerk Webhook] "${eventType}" for ${toEmail} could not extract OTP code. Payload: ${JSON.stringify(emailData)}`,
+          `[Clerk Webhook] "${eventType}" received without a usable OTP; skipping verification email.`,
         );
         return { received: true, handled: false, reason: 'otp_not_found' };
       }
@@ -1245,15 +1245,18 @@ if (bankTransfer) {
         firstName = toEmail.split('@')[0] || 'Superfan';
       }
 
-      this.logger.log(
-        `[Clerk Webhook] Extracted toEmail="${toEmail}", OTP="${otpCode}", firstName="${firstName}". Queueing email via mailService...`,
-      );
+      this.logger.log('[Clerk Webhook] Queueing Clerk verification email.');
 
-      const job = await this.mailService.verifyEmail(toEmail, otpCode, firstName);
+      const job = await this.mailService.verifyEmail(
+        toEmail,
+        otpCode,
+        firstName,
+        'social-signup',
+      );
 
       this.logger.log(`[Clerk Webhook] mailService.verifyEmail completed. BullMQ Job ID: ${job?.id || 'queued'}`);
 
-      return { received: true, handled: true, event: eventType, to: toEmail, otp: otpCode, jobId: job?.id };
+      return { received: true, handled: true, event: eventType, to: toEmail, jobId: job?.id };
     }
 
     if (eventType === 'user.created' || eventType === 'user.updated') {
