@@ -98,6 +98,23 @@ export class UserController {
     return this.userService.signupUser(dto, ip);
   }
 
+  @Public()
+  @Post('/verify-email')
+  @HttpCode(HttpStatus.OK)
+  async verifyEmail(@Body() dto: VerifyEmailDto) {
+    return this.userService.verifyEmailCode(dto);
+  }
+
+  @Public()
+  @Post('/resend-verification')
+  @HttpCode(HttpStatus.OK)
+  async resendVerification(@Body() dto: ResendVerificationDto) {
+    return this.userService.resendVerificationEmail(
+      dto.currentEmail,
+      dto.newEmail,
+    );
+  }
+
   // Debug endpoint to list all users with referral codes
   @Roles(Role.superadmin, Role.subadmin)
   @Get('/debug/referral-codes')
