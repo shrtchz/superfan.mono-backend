@@ -1101,6 +1101,9 @@ if (bankTransfer) {
           provider === 'twitter' ||
           provider === 'x',
       );
+      const isTikTokUser = socialProviderNames.some((provider) =>
+        provider.includes('tiktok'),
+      );
 
       const emailAddressId =
         emailData.email_address_id ||
@@ -1123,6 +1126,13 @@ if (bankTransfer) {
       if (isSocialUser && isEmailVerified) {
         const resolvedClerkUserId = clerkUser?.id || clerkUserId;
         const publicMetadata = clerkUser?.publicMetadata || {};
+
+        if (!resolvedClerkUserId) {
+          this.logger.log(
+            '[Clerk Webhook] Skipping social welcome email: Clerk user id unavailable.',
+          );
+          return { received: true, handled: false, reason: 'missing_clerk_user_id' };
+        }
 
         if (publicMetadata.welcomeEmailSent) {
           this.logger.log(
@@ -1157,27 +1167,23 @@ if (bankTransfer) {
           String(toEmail),
           firstName,
           loginUrl,
-          resolvedClerkUserId
-            ? `clerk:${resolvedClerkUserId}`
-            : `email:${String(toEmail).trim().toLowerCase()}`,
+          `clerk:${resolvedClerkUserId}`,
         );
 
-        if (resolvedClerkUserId) {
-          try {
-            await this.clerkService.getClient().users.updateUser(
-              String(resolvedClerkUserId),
-              {
-                publicMetadata: {
-                  ...publicMetadata,
-                  welcomeEmailSent: true,
-                },
+        try {
+          await this.clerkService.getClient().users.updateUser(
+            String(resolvedClerkUserId),
+            {
+              publicMetadata: {
+                ...publicMetadata,
+                welcomeEmailSent: true,
               },
-            );
-          } catch (metadataError: any) {
-            this.logger.warn(
-              `[Clerk Webhook] Failed to mark social welcome email as sent: ${metadataError?.message}`,
-            );
-          }
+            },
+          );
+        } catch (metadataError: any) {
+          this.logger.warn(
+            `[Clerk Webhook] Failed to mark social welcome email as sent: ${metadataError?.message}`,
+          );
         }
 
         return {
@@ -1222,10 +1228,40 @@ if (bankTransfer) {
         return { received: true, handled: false, reason: 'otp_not_found' };
       }
 
-      // Determine recipient's first name
+      if (isEmailVerified) {
+        this.logger.log(
+          `[Clerk Webhook] "${eventType}" is not a verification email for "${toEmail}"; skipping OTP persistence.`,
+        );
+        return { received: true, handled: false, reason: 'email_already_verified' };
+      }
+
+      // Only TikTok social signups need an app-sent code: TikTok OAuth returns
+      // no email, so the user adds one and this app delivers the code. Normal
+      // email/password signups resolve to a non-TikTok Clerk user and return
+      // here, which is what prevents the duplicate "Verify your email" sends.
+      const providerResolved = Boolean(clerkUser);
+      if (providerResolved && !isTikTokUser) {
+        this.logger.log(
+          `[Clerk Webhook] Skipping verification email for non-TikTok account: "${toEmail}"`,
+        );
+        return {
+          received: true,
+          handled: false,
+          reason: 'verification_email_not_required',
+          deliveredBy: 'clerk',
+        };
+      }
+
+      if (!providerResolved) {
+        this.logger.warn(
+          `[Clerk Webhook] Clerk user unresolved for "${toEmail}"; treating as an in-progress social signup.`,
+        );
+      }
+
       let firstName: string =
         emailData.data?.first_name ||
         emailData.data?.firstName ||
+        clerkUser?.firstName ||
         '';
 
       if (!firstName) {
@@ -1243,25 +1279,21 @@ if (bankTransfer) {
       }
 
       if (!firstName) {
-        firstName = toEmail.split('@')[0] || 'Superfan';
+        firstName = String(toEmail).split('@')[0] || 'Superfan';
       }
 
-      this.logger.log('[Clerk Webhook] Queueing Clerk verification email.');
+      this.logger.log('[Clerk Webhook] Queueing TikTok verification email.');
 
-      // Persist the Clerk-issued OTP on the matching local user (if present) so
-      // backend verification fallback still works across tabs/browsers.
       try {
         const resolvedClerkUserId = clerkUser?.id || clerkUserId;
         const normalizedToEmail = String(toEmail).trim().toLowerCase();
         const existingLocalUser = await prisma.user.findFirst({
-          where: resolvedClerkUserId
-            ? {
-                OR: [
-                  { clerkUserId: String(resolvedClerkUserId) },
-                  { email: { equals: normalizedToEmail, mode: 'insensitive' } },
-                ],
-              }
-            : { email: { equals: normalizedToEmail, mode: 'insensitive' } },
+          where: {
+            ...(resolvedClerkUserId
+              ? { clerkUserId: String(resolvedClerkUserId) }
+              : { email: { equals: normalizedToEmail, mode: 'insensitive' } }),
+            active: false,
+          },
           select: { id: true },
         });
         if (existingLocalUser) {
@@ -1279,27 +1311,23 @@ if (bankTransfer) {
         );
       }
 
-      const verificationSource = isSocialUser ? 'social-signup' : 'email-template';
-      const idempotencyKey =
-        emailData.id ||
-        emailData.data?.id ||
-        `${String(toEmail).trim().toLowerCase()}:${otpCode}`;
-
       const job = await this.mailService.verifyEmail(
         toEmail,
         otpCode,
         firstName,
-        verificationSource,
-        String(idempotencyKey),
+        'social-signup',
       );
 
-      this.logger.log(`[Clerk Webhook] mailService.verifyEmail completed. BullMQ Job ID: ${job?.id || 'queued'}`);
+      this.logger.log(
+        `[Clerk Webhook] Verification email queued. BullMQ Job ID: ${job?.id || 'queued'}`,
+      );
 
       return {
         received: true,
         handled: true,
         event: eventType,
         to: toEmail,
+        template: 'verify-email',
         jobId: job?.id,
       };
     }
@@ -1334,6 +1362,15 @@ if (bankTransfer) {
         return { received: true, handled: false, reason: 'admin_account' };
       }
 
+      // Password signups are auto-verified in Clerk by the Backend API, but the
+      // app only activates them after the local OTP check. Welcome them only
+      // once that verification has happened (social signups are pre-verified by
+      // their provider).
+      const externalAccounts: any[] =
+        userData.external_accounts || userData.externalAccounts || [];
+      const isSocialUser = externalAccounts.length > 0;
+      let localIsActive = false;
+
       if (toEmail) {
         try {
           const [dbAdmin, pendingInvite] = await Promise.all([
@@ -1341,6 +1378,7 @@ if (bankTransfer) {
               where: { email: { equals: toEmail, mode: 'insensitive' } },
               select: {
                 roleName: true,
+                active: true,
                 admin: { select: { id: true } },
                 subAdmin: { select: { id: true } },
               },
@@ -1350,6 +1388,7 @@ if (bankTransfer) {
               select: { id: true },
             }),
           ]);
+          localIsActive = Boolean(dbAdmin?.active);
           const role = String(dbAdmin?.roleName || '').toLowerCase();
           if (
             pendingInvite ||
@@ -1365,6 +1404,13 @@ if (bankTransfer) {
         } catch {
           // ignore lookup error
         }
+      }
+
+      if (!isSocialUser && !localIsActive) {
+        this.logger.log(
+          `[Clerk Webhook] Skipping welcome email until OTP verification completes: email="${toEmail}"`,
+        );
+        return { received: true, handled: false, reason: 'awaiting_email_verification' };
       }
 
       if (publicMetadata.welcomeEmailSent) {
@@ -1396,17 +1442,20 @@ if (bankTransfer) {
       const frontendUrl = process.env.FRONTEND_URL || 'https://superfan.ng';
       const loginUrl = `${frontendUrl.replace(/\/+$/, '')}/sign-in`;
 
+      if (!clerkUserId) {
+        this.logger.log('[Clerk Webhook] Skipping welcome email: missing Clerk user id.');
+        return { received: true, handled: false, reason: 'missing_clerk_user_id' };
+      }
+
       this.logger.log(`[Clerk Webhook] Queueing welcome email for ${toEmail}...`);
       const job = await this.mailService.welcomeUserEmail(
         toEmail,
         firstName,
         loginUrl,
-        clerkUserId
-          ? `clerk:${clerkUserId}`
-          : `email:${toEmail.trim().toLowerCase()}`,
+        `clerk:${clerkUserId}`,
       );
 
-      if (clerkUserId && this.clerkService) {
+      if (this.clerkService) {
         try {
           await this.clerkService.getClient().users.updateUser(clerkUserId, {
             publicMetadata: {

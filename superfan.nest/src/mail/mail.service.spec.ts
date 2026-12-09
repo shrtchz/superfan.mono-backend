@@ -99,6 +99,20 @@ describe('MailService admin invitation labels', () => {
     );
   });
 
+  it('deduplicates identical verification sends per email and code', async () => {
+    jest.spyOn(prisma.user, 'findFirst').mockResolvedValue(null);
+    jest.spyOn(prisma.subAdminInvite, 'findFirst').mockResolvedValue(null);
+
+    await service.verifyEmail('member@example.com', '123456', 'Member');
+    await service.verifyEmail('member@example.com', '123456', 'Member');
+    await service.verifyEmail('member@example.com', '654321', 'Member');
+
+    const jobIds = queue.add.mock.calls.map((call) => call[2].jobId);
+    expect(jobIds[0]).toBe(jobIds[1]);
+    expect(jobIds[2]).not.toBe(jobIds[0]);
+    expect(jobIds[0]).toMatch(/^verify-[a-f0-9]{64}$/);
+  });
+
   it('uses a retained stable job id to deduplicate welcome emails per account', async () => {
     await service.welcomeUserEmail(
       'member@example.com',
