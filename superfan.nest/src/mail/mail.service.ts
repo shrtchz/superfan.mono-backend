@@ -2,6 +2,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Queue } from 'bullmq';
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as handlebars from 'handlebars';
 import * as path from 'path';
@@ -168,7 +169,12 @@ export class MailService implements OnModuleInit {
     }
   }
 
-  async welcomeUserEmail(email: string, firstName: string, loginUrl?: string) {
+  async welcomeUserEmail(
+    email: string,
+    firstName: string,
+    loginUrl: string | undefined,
+    idempotencyKey: string,
+  ) {
     try {
       const senderEmail =
         this.configService.get<string>('LOCAL_SENDER_EMAIL') ||
@@ -184,6 +190,9 @@ export class MailService implements OnModuleInit {
         this.configService.get<string>('PROD_FRONTEND_URL') ||
         'https://superfan.ng';
       const resolvedLoginUrl = loginUrl || `${frontendUrl.replace(/\/+$/, '')}/sign-in`;
+      const jobId = `welcome-${createHash('sha256')
+        .update(idempotencyKey)
+        .digest('hex')}`;
 
       this.logger.log(`[MailService] Adding 'send_email' (welcome) job to BullMQ queue "mail" for ${email}...`);
 
@@ -207,6 +216,9 @@ export class MailService implements OnModuleInit {
             type: 'exponential',
             delay: 10000,
           },
+          jobId,
+          // Keep completed welcome jobs so duplicate signup triggers remain deduplicated.
+          removeOnComplete: false,
         },
       );
 

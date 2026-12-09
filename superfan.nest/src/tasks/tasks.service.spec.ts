@@ -24,6 +24,9 @@ jest.mock('../prisma/prisma', () => ({
       delete: jest.fn(),
       update: jest.fn(),
     },
+    referral: {
+      findMany: jest.fn(),
+    },
     activity: {
       deleteMany: jest.fn(),
     },
@@ -370,6 +373,60 @@ describe('TaskService', () => {
       const res = await service.deleteAllTasks();
       expect(prisma.task.deleteMany).toHaveBeenCalled();
       expect(res).toEqual({ count: 5 });
+    });
+  });
+
+  describe('getMyReferralSummary', () => {
+    it('converts displayed referral bonuses using the active points rate', async () => {
+      const completedAt = new Date('2026-12-01T00:00:00.000Z');
+      (prisma.referral.findMany as jest.Mock).mockResolvedValue([
+        {
+          id: 1,
+          status: 'FIRST_TEST_COMPLETED',
+          signupRewardGiven: true,
+          testRewardGiven: true,
+          createdAt: completedAt,
+          referee: {
+            id: 10,
+            firstName: 'Alex',
+            lastName: null,
+            username: 'alex',
+            profilePicture: null,
+          },
+        },
+        {
+          id: 2,
+          status: 'SIGNED_UP',
+          signupRewardGiven: false,
+          testRewardGiven: false,
+          createdAt: completedAt,
+          referee: {
+            id: 11,
+            firstName: 'Sam',
+            lastName: null,
+            username: 'sam',
+            profilePicture: null,
+          },
+        },
+      ]);
+      pointsConversionUtil.pointsToNaira = jest.fn(async (points: number) => points / 2000);
+
+      const result = await service.getMyReferralSummary(5);
+
+      expect(pointsConversionUtil.pointsToNaira).toHaveBeenNthCalledWith(1, 20000);
+      expect(pointsConversionUtil.pointsToNaira).toHaveBeenNthCalledWith(2, 10000);
+      expect(result).toMatchObject({
+        totalEarned: 15,
+        pendingBonus: 5,
+        earningsBreakdown: {
+          signupBonuses: { count: 1, amountEach: 10, total: 10 },
+          completionBonuses: { count: 1, amountEach: 5, total: 5 },
+        },
+        referrals: [
+          { status: 'completed', earned: 15, pending: 0 },
+          { status: 'pending', earned: 0, pending: 5 },
+        ],
+      });
     });
   });
 

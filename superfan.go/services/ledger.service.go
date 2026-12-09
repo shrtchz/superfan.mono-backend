@@ -20,6 +20,7 @@ type LedgerService interface {
 	GetLedgerSummary(filters map[string]interface{}, search string) (*models.LedgerSummary, error)
 	GetReconciliation(ctx context.Context) (*accounting.ReconciliationReport, error)
 	GetLatestReconciliation(ctx context.Context) (*accounting.ReconciliationReport, error)
+	GetLatestScheduledReconciliation(ctx context.Context) (*accounting.ReconciliationReport, error)
 	RunScheduledReconciliation(ctx context.Context) (bool, error)
 	CreateLedgerApproval(input CreateLedgerApprovalInput) (*models.LedgerApproval, error)
 	ListLedgerApprovals(page, limit int, status, search string) ([]models.LedgerApproval, int64, error)
@@ -68,7 +69,8 @@ func NewLedgerService(db *gorm.DB) LedgerService {
 // (table) or column does not exist yet — which can happen during the window
 // between deploying new code and AutoMigrate completing on a live server.
 // Error codes: 42P01 = undefined_table, 42703 = undefined_column,
-//              42P07 = duplicate_table (should not cause 500 but guard anyway).
+//
+//	42P07 = duplicate_table (should not cause 500 but guard anyway).
 func isTableMissingError(err error) bool {
 	if err == nil {
 		return false
@@ -421,12 +423,29 @@ func (s *ledgerServiceImpl) GetReconciliation(ctx context.Context) (*accounting.
 }
 
 func (s *ledgerServiceImpl) GetLatestReconciliation(ctx context.Context) (*accounting.ReconciliationReport, error) {
+	report, err := s.getReconciliationByKey(ctx, "latest")
+	if err != nil || report != nil {
+		return report, err
+	}
+
+	report, err = s.getReconciliationByKey(ctx, "manual")
+	if err != nil || report != nil {
+		return report, err
+	}
+	return s.getReconciliationByKey(ctx, "scheduled")
+}
+
+func (s *ledgerServiceImpl) GetLatestScheduledReconciliation(ctx context.Context) (*accounting.ReconciliationReport, error) {
+	return s.getReconciliationByKey(ctx, "scheduled")
+}
+
+func (s *ledgerServiceImpl) getReconciliationByKey(ctx context.Context, checkKey string) (*accounting.ReconciliationReport, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database connection is not initialised (DATABASE_URL may not be set)")
 	}
 
 	var stored models.LedgerReconciliationCheck
-	err := s.db.WithContext(ctx).Where(`"checkKey" = ?`, "latest").First(&stored).Error
+	err := s.db.WithContext(ctx).Where(`"checkKey" = ?`, checkKey).First(&stored).Error
 	if err == gorm.ErrRecordNotFound {
 		return nil, nil
 	}
@@ -479,7 +498,6 @@ func (s *ledgerServiceImpl) runReconciliation(ctx context.Context, scheduled boo
 		}
 
 		record := models.LedgerReconciliationCheck{
-			CheckKey:            "latest",
 			TotalDebits:         report.TotalDebits,
 			TotalCredits:        report.TotalCredits,
 			TrialBalanceDiff:    report.TrialBalanceDiff,
@@ -494,15 +512,25 @@ func (s *ledgerServiceImpl) runReconciliation(ctx context.Context, scheduled boo
 			CheckedAt:           report.CheckedAt,
 			UpdatedAt:           report.CheckedAt,
 		}
-		return tx.Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "checkKey"}},
-			DoUpdates: clause.AssignmentColumns([]string{
-				"totalDebits", "totalCredits", "trialBalanceDiff", "journalBalanced",
-				"walletCheckingTotal", "ledgerCheckingLiab", "checkingDiff",
-				"walletSavingsTotal", "ledgerSavingsLiab", "savingsDiff",
-				"isReconciled", "checkedAt", "updatedAt",
-			}),
-		}).Create(&record).Error
+		upsert := func(checkKey string) error {
+			record.CheckKey = checkKey
+			return tx.Clauses(clause.OnConflict{
+				Columns: []clause.Column{{Name: "checkKey"}},
+				DoUpdates: clause.AssignmentColumns([]string{
+					"totalDebits", "totalCredits", "trialBalanceDiff", "journalBalanced",
+					"walletCheckingTotal", "ledgerCheckingLiab", "checkingDiff",
+					"walletSavingsTotal", "ledgerSavingsLiab", "savingsDiff",
+					"isReconciled", "checkedAt", "updatedAt",
+				}),
+			}).Create(&record).Error
+		}
+		if err := upsert("latest"); err != nil {
+			return err
+		}
+		if scheduled {
+			return upsert("scheduled")
+		}
+		return upsert("manual")
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("run and persist ledger reconciliation: %w", err)

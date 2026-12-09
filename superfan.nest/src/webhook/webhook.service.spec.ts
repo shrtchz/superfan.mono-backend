@@ -23,6 +23,13 @@ describe('MonnifyWebhookService Clerk social email routing', () => {
         firstName: 'Alex',
         publicMetadata: {},
         externalAccounts: [{ provider: 'oauth_x' }],
+        emailAddresses: [
+          {
+            id: 'email_x',
+            emailAddress: 'alex@example.com',
+            verification: { status: 'verified' },
+          },
+        ],
       }),
       getClient: jest.fn().mockReturnValue({ users }),
     };
@@ -62,6 +69,59 @@ describe('MonnifyWebhookService Clerk social email routing', () => {
         handled: true,
         template: 'welcome',
         provider: 'x',
+      }),
+    );
+  });
+
+  it('sends an OTP for an unverified email added to a social account', async () => {
+    const mailService = {
+      welcomeUserEmail: jest.fn(),
+      verifyEmail: jest.fn().mockResolvedValue({ id: 'verification-job' }),
+    };
+    const clerkService = {
+      findByEmail: jest.fn().mockResolvedValue({
+        id: 'user_tiktok',
+        firstName: 'Alex',
+        publicMetadata: {},
+        externalAccounts: [{ provider: 'oauth_tiktok' }],
+        emailAddresses: [
+          {
+            id: 'email_tiktok',
+            emailAddress: 'alex@example.com',
+            verification: { status: 'unverified' },
+          },
+        ],
+      }),
+      getClient: jest.fn(),
+    };
+
+    const service = new MonnifyWebhookService(
+      {} as any,
+      {} as any,
+      {} as any,
+      mailService as any,
+      clerkService as any,
+    );
+
+    const result = await service.handleClerkWebhookEvent({
+      type: 'email.created',
+      data: {
+        to_email_address: 'alex@example.com',
+        email_address_id: 'email_tiktok',
+        otp_code: '654321',
+      },
+    });
+
+    expect(mailService.welcomeUserEmail).not.toHaveBeenCalled();
+    expect(mailService.verifyEmail).toHaveBeenCalledWith(
+      'alex@example.com',
+      '654321',
+      'alex',
+    );
+    expect(result).toEqual(
+      expect.objectContaining({
+        handled: true,
+        event: 'email.created',
       }),
     );
   });

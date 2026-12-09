@@ -281,6 +281,7 @@ export class UserService {
         dto.email,
         user.firstName || 'Superfan',
         loginUrl,
+        `user:${user.id}`,
       );
 
       return { message: 'Email verified successfully', id: user.id };
@@ -497,6 +498,7 @@ export class UserService {
             user.email,
             user.firstName || clerkUser.firstName || 'Superfan',
             loginUrl,
+            `clerk:${clerkUserId}`,
           );
           await this.clerkService
             .getClient()

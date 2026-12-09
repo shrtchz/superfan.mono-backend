@@ -47,3 +47,12 @@ func TestLedgerReconciliationDue(t *testing.T) {
 		t.Fatal("did not expect another run after today's scheduled check")
 	}
 }
+
+func TestLedgerReconciliationDueIsBasedOnScheduledRunNotManualRun(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	lastScheduledRun := time.Date(2026, 12, 3, 2, 0, 0, 0, time.UTC)
+
+	if !ledgerReconciliationDue(now, &lastScheduledRun) {
+		t.Fatal("expected a scheduled run even if a newer manual run exists")
+	}
+}

@@ -416,6 +416,11 @@ export class ResendVerificationDto {
   newEmail?: string;
 }
 
+export class ForgotPasswordDto {
+  @IsEmail()
+  email: string;
+}
+
 export class ResetPasswordDto {
   @IsEmail()
   email: string;

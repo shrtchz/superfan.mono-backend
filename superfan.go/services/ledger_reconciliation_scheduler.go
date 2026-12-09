@@ -16,7 +16,7 @@ const (
 )
 
 type scheduledLedgerReconciliation interface {
-	GetLatestReconciliation(context.Context) (*accounting.ReconciliationReport, error)
+	GetLatestScheduledReconciliation(context.Context) (*accounting.ReconciliationReport, error)
 	RunScheduledReconciliation(context.Context) (bool, error)
 }
 
@@ -38,7 +38,7 @@ func ledgerReconciliationDue(now time.Time, lastCheckedAt *time.Time) bool {
 func RunLedgerReconciliationScheduler(ctx context.Context, service scheduledLedgerReconciliation) {
 	for ctx.Err() == nil {
 		now := time.Now().UTC()
-		lastReport, err := service.GetLatestReconciliation(ctx)
+		lastReport, err := service.GetLatestScheduledReconciliation(ctx)
 		if err != nil {
 			log.Printf("[LEDGER_SCHEDULER] Failed to load last check: %v", err)
 			if !waitForLedgerReconciliation(ctx, ledgerReconciliationRetry) {
