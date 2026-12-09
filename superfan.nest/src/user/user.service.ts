@@ -134,8 +134,9 @@ export class UserService {
       }
 
       // Create user in Clerk first
+      let createdClerkUserId: string;
       try {
-        await this.clerkService.getClient().users.createUser({
+        const createdClerkUser = await this.clerkService.getClient().users.createUser({
           emailAddress: [dto.email],
           password: dto.password,
           username: dto.username,
@@ -143,6 +144,7 @@ export class UserService {
           lastName: dto.lastName || '',
           ...(dto.phone && { phoneNumber: [dto.phone] }),
         });
+        createdClerkUserId = createdClerkUser.id;
       } catch (err: any) {
         console.error('Failed to create user in Clerk:', err);
         throw new ForbiddenException(
@@ -162,6 +164,7 @@ export class UserService {
 
       const user = await prisma.user.create({
         data: {
+          clerkUserId: createdClerkUserId,
           email: dto.email,
           firstName: dto.firstName,
           lastName: dto.lastName,
@@ -333,6 +336,9 @@ export class UserService {
         ...(clerkSignInToken ? { clerkSignInToken } : {}),
       };
     } catch (error) {
+      if (error instanceof HttpException) {
+        throw error;
+      }
       console.error('Email verification error:', error);
       throw new InternalServerErrorException(
         error instanceof Error ? error.message : 'Verification failed'
