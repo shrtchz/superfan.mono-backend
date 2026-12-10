@@ -848,7 +848,7 @@ func (s *PaymentService) HandleBachsWebhook(ctx context.Context, signature strin
 					_ = tx.Model(&models.ActivityWallet{}).Where("reference = ?", ref).Update("status", "FAILED").Error
 					var w models.Wallet
 					if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("\"userId\" = ?", wTx.UserID).First(&w).Error; err == nil {
-						w.CheckingBalance += wTx.Amount
+						w.CheckingBalance += wTx.Amount
 						w.Balance = w.CheckingBalance
 						return tx.Save(&w).Error
 					}
@@ -938,7 +938,7 @@ func (s *PaymentService) HandleBachsWebhook(ctx context.Context, signature strin
 			return fmt.Errorf("failed to credit wallet: %w", err)
 		}
 
-		log.Printf("[PaymentService] Bachs BankTransfer credited successfully: userID=%d amount=%.2f balance=%.2f checkingBalance=%.2f",
+		log.Printf("[PaymentService] Bachs BankTransfer credited successfully: userID=%d amount=%.2f balance=%.2f checkingBalance=%.2f",
 			bankTx.UserID, amount, wallet.Balance, wallet.CheckingBalance)
 		return nil
 	}
@@ -2593,7 +2593,7 @@ func (s *PaymentService) ChargeCardAndCreditWallet(ctx context.Context, userID i
 				"balance":         wallet.Balance,
 				"savingsBalance":  wallet.SavingsBalance,
 				"checkingBalance": wallet.CheckingBalance,
-								"usdcBalance":     wallet.UsdcBalance,
+				"usdcBalance":     wallet.UsdcBalance,
 				"usdtBalance":     wallet.UsdtBalance,
 			},
 		},
@@ -2733,7 +2733,7 @@ func (s *PaymentService) AuthorizeCardOTPAndCreditWallet(ctx context.Context, us
 				"id":              wallet.ID,
 				"balance":         wallet.Balance,
 				"checkingBalance": wallet.CheckingBalance,
-								"usdcBalance":     wallet.UsdcBalance,
+				"usdcBalance":     wallet.UsdcBalance,
 				"usdtBalance":     wallet.UsdtBalance,
 			},
 			"cardDetails": map[string]interface{}{
@@ -2977,7 +2977,7 @@ func (s *PaymentService) creditWalletWithFeeInDB(ctx context.Context, userID int
 		log.Printf("[DB] Wallet before credit: balance=%.2f checkingBalance=%.2f", wallet.Balance, wallet.CheckingBalance)
 
 		// 2. Increment balances
-		wallet.CheckingBalance += amount
+		wallet.CheckingBalance += amount
 		wallet.Balance = wallet.CheckingBalance
 		holdUntil := time.Now().Add(personalDepositHold)
 		switch currency {
@@ -3072,17 +3072,17 @@ func (s *PaymentService) creditWalletWithFeeInDB(ctx context.Context, userID int
 				Currency:  currency,
 				Reference: txRef,
 				Status:    "SUCCESS",
-				CardToken: func() string {
+				CardToken: func() *string {
 					if cardMeta != nil {
-						return cardMeta.CardToken
+						return stringValuePtr(cardMeta.CardToken)
 					}
-					return ""
+					return nil
 				}(),
-				CardLast4: func() string {
+				CardLast4: func() *string {
 					if cardMeta != nil {
-						return cardMeta.Last4
+						return stringValuePtr(cardMeta.Last4)
 					}
-					return ""
+					return nil
 				}(),
 				CreatedAt: time.Now(),
 				UpdatedAt: time.Now(),
@@ -3225,8 +3225,8 @@ func (s *PaymentService) TransferBetweenWallets(ctx context.Context, userID int,
 			if wallet.SavingsBalance < amount {
 				return fmt.Errorf("insufficient savings wallet balance (available: %.2f, required: %.2f)", wallet.SavingsBalance, amount)
 			}
-			wallet.SavingsBalance -= amount
-			wallet.CheckingBalance += amount
+			wallet.SavingsBalance -= amount
+			wallet.CheckingBalance += amount
 			wallet.Balance = wallet.CheckingBalance
 			description = labels.Wallet("transferGoldToPersonal", nil)
 			activityType = "credit"
@@ -3234,8 +3234,8 @@ func (s *PaymentService) TransferBetweenWallets(ctx context.Context, userID int,
 			if wallet.CheckingBalance < amount {
 				return fmt.Errorf("insufficient checking wallet balance (available: %.2f, required: %.2f)", wallet.CheckingBalance, amount)
 			}
-			wallet.CheckingBalance -= amount
-			wallet.SavingsBalance += amount
+			wallet.CheckingBalance -= amount
+			wallet.SavingsBalance += amount
 			wallet.Balance = wallet.CheckingBalance
 			description = labels.Wallet("transferPersonalToGold", nil)
 			activityType = "debit"
@@ -3456,7 +3456,7 @@ func (s *PaymentService) ProcessWalletWithdrawal(ctx context.Context, userID int
 	if err := s.db.WithContext(ctx).Where("\"userId\" = ?", userID).First(&wallet).Error; err != nil {
 		return nil, fmt.Errorf("wallet not found for user: %w", err)
 	}
-	accountBalance := wallet.CheckingBalance
+	accountBalance := wallet.CheckingBalance
 	if isSavings {
 		accountBalance = wallet.SavingsBalance
 	} else {
@@ -3504,8 +3504,8 @@ func (s *PaymentService) ProcessWalletWithdrawal(ctx context.Context, userID int
 			return fmt.Errorf("insufficient wallet balance (available: %.2f, requested: %.2f)", wallet.CheckingBalance, amount)
 		}
 
-		// Debit checking balance
-		wallet.CheckingBalance -= amount
+		// Debit checking balance
+		wallet.CheckingBalance -= amount
 		wallet.Balance = wallet.CheckingBalance
 
 		if err := tx.Save(&wallet).Error; err != nil {
@@ -3680,7 +3680,7 @@ func (s *PaymentService) ProcessWalletWithdrawal(ctx context.Context, userID int
 					"balance":         updatedWallet.Balance,
 					"checkingBalance": updatedWallet.CheckingBalance,
 					"savingsBalance":  updatedWallet.SavingsBalance,
-									},
+				},
 				"processorResponse": bachsRes,
 			},
 		}, nil
@@ -3746,7 +3746,7 @@ func (s *PaymentService) ProcessWalletWithdrawal(ctx context.Context, userID int
 					"balance":         updatedWallet.Balance,
 					"checkingBalance": updatedWallet.CheckingBalance,
 					"savingsBalance":  updatedWallet.SavingsBalance,
-									},
+				},
 				"processorResponse": flwRes,
 			},
 		}, nil
@@ -3794,7 +3794,7 @@ func (s *PaymentService) formatPendingWithdrawalResponse(txRef string, amount fl
 				"balance":         wallet.Balance,
 				"checkingBalance": wallet.CheckingBalance,
 				"savingsBalance":  wallet.SavingsBalance,
-							},
+			},
 		},
 	}
 }
@@ -3872,7 +3872,7 @@ func (s *PaymentService) DebitUserWalletFromAccount(ctx context.Context, userID 
 			if wallet.CheckingBalance < amount {
 				return fmt.Errorf("insufficient checking wallet balance (available: %.2f, required: %.2f)", wallet.CheckingBalance, amount)
 			}
-			wallet.CheckingBalance -= amount
+			wallet.CheckingBalance -= amount
 			wallet.Balance = wallet.CheckingBalance
 		}
 

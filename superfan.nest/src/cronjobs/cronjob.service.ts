@@ -385,7 +385,13 @@ async handleExpiredQuizzes() {
 @Cron(CronExpression.EVERY_10_MINUTES)
   async handleAutoSubmitQuiz() {
     try {
-      const now = new Date();
+      // Same Lagos wall-clock convention as QuizService.submitQuiz's expiry
+      // guard, so a quiz selected here is also accepted at submit time.
+      const now = new Date(
+        new Date().toLocaleString('en-US', {
+          timeZone: 'Africa/Lagos',
+        }),
+      );
 
       // 1. Find expired quizzes
       const expiredQuizzes = await prisma.ongoingQuiz.findMany({
@@ -455,13 +461,11 @@ async handleExpiredQuizzes() {
           }));
 
           // 4. Calculate quiz time used
+          // The session has already expired, so the user consumed the full
+          // time limit. `timeRemaining` is never decremented by Go v2 answer
+          // saves, so deriving time from it would wrongly report 0.
           const totalTime = quiz.totalTime || 0;
-          const timeRemaining = quiz.timeRemaining || 0;
-
-          const timeUsed = Math.max(
-            totalTime - timeRemaining,
-            0,
-          );
+          const timeUsed = Math.max(1, totalTime * 60);
 
           // 5. Submit quiz automatically
           await this.quizService.submitQuiz(

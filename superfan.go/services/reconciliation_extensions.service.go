@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"strings"
 	"time"
@@ -564,20 +565,40 @@ func (s *ledgerServiceImpl) ListProviderReportStatuses(ctx context.Context) ([]m
 		return nil, errors.New("database not initialized")
 	}
 
-	for _, provider := range canonicalReportProviders {
-		rec := models.ProviderReportPull{
-			Provider:   provider,
-			Schedule:   "02:00 UTC",
-			LastStatus: "Ready",
+	seed := func() {
+		for _, provider := range canonicalReportProviders {
+			rec := models.ProviderReportPull{
+				Provider:   provider,
+				Schedule:   "02:00 UTC",
+				LastStatus: "Ready",
+			}
+			_ = s.db.WithContext(ctx).Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "provider"}},
+				DoNothing: true,
+			}).Create(&rec).Error
 		}
-		_ = s.db.WithContext(ctx).Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "provider"}},
-			DoNothing: true,
-		}).Create(&rec).Error
+	}
+	load := func() ([]models.ProviderReportPull, error) {
+		var pulls []models.ProviderReportPull
+		err := s.db.WithContext(ctx).Order("id ASC").Find(&pulls).Error
+		return pulls, err
 	}
 
-	var pulls []models.ProviderReportPull
-	if err := s.db.WithContext(ctx).Order("id ASC").Find(&pulls).Error; err != nil {
+	seed()
+	pulls, err := load()
+	if isTableMissingError(err) {
+		if ensureErr := s.ensureLedgerSchema(); ensureErr == nil {
+			seed()
+			pulls, err = load()
+		} else {
+			log.Printf("[LEDGER] schema self-heal failed: %v", ensureErr)
+		}
+	}
+	if isTableMissingError(err) {
+		log.Printf("[LEDGER] provider report table unavailable, returning empty list: %v", err)
+		return []models.ProviderReportPull{}, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	return pulls, nil
