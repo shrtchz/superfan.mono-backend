@@ -6,13 +6,13 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"quiz.superfan.com/apis/models"
 	"quiz.superfan.com/apis/services/accounting"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 type LedgerService interface {
@@ -45,9 +45,30 @@ type LedgerService interface {
 
 type ledgerServiceImpl struct {
 	db *gorm.DB
+
+	// The NestJS service runs `prisma db push --accept-data-loss` on every
+	// container start, which drops any table that is not declared in the
+	// Prisma schema — including every ledger table below. That service can
+	// restart at any time while this process keeps running, so the tables
+	// must be re-creatable on demand rather than only at startup.
+	schemaMu         sync.Mutex
+	lastSchemaEnsure time.Time
+}
+
+// ledgerUnmanagedModels are the tables this service owns exclusively; they
+// are absent from the Prisma schema and therefore not recreated by Nest.
+var ledgerUnmanagedModels = []interface{}{
+	&models.LedgerApproval{},
+	&models.ReconciliationStatementRow{},
+	&models.ReconciliationResolution{},
+	&models.LedgerPeriodClose{},
+	&models.BankStatementProfile{},
+	&models.ProviderReportPull{},
+	&models.LedgerReconciliationCheck{},
 }
 
 func NewLedgerService(db *gorm.DB) LedgerService {
+	svc := &ledgerServiceImpl{db: db}
 	if db != nil {
 		if err := db.AutoMigrate(
 			&models.LedgerJournalLine{},
@@ -60,9 +81,35 @@ func NewLedgerService(db *gorm.DB) LedgerService {
 			&models.LedgerReconciliationCheck{},
 		); err != nil {
 			log.Printf("[LEDGER] auto-migrate failed: %v", err)
+		} else {
+			svc.lastSchemaEnsure = time.Now()
 		}
 	}
-	return &ledgerServiceImpl{db: db}
+	return svc
+}
+
+// ensureLedgerSchema re-creates the ledger-owned tables after an external
+// service dropped them. Callers that waited behind an in-flight attempt reuse
+// its result instead of migrating again; a failed attempt updates nothing, so
+// the next caller retries.
+func (s *ledgerServiceImpl) ensureLedgerSchema() error {
+	if s.db == nil {
+		return fmt.Errorf("database connection is not initialised (DATABASE_URL may not be set)")
+	}
+
+	started := time.Now()
+	s.schemaMu.Lock()
+	defer s.schemaMu.Unlock()
+
+	if s.lastSchemaEnsure.After(started) {
+		return nil
+	}
+	if err := s.db.AutoMigrate(ledgerUnmanagedModels...); err != nil {
+		return fmt.Errorf("ensure ledger schema: %w", err)
+	}
+	s.lastSchemaEnsure = time.Now()
+	log.Printf("[LEDGER] re-created missing ledger tables after external schema drift")
+	return nil
 }
 
 // isTableMissingError returns true when PostgreSQL reports that a relation
@@ -446,7 +493,20 @@ func (s *ledgerServiceImpl) getReconciliationByKey(ctx context.Context, checkKey
 
 	var stored models.LedgerReconciliationCheck
 	err := s.db.WithContext(ctx).Where(`"checkKey" = ?`, checkKey).First(&stored).Error
+	if isTableMissingError(err) {
+		if ensureErr := s.ensureLedgerSchema(); ensureErr == nil {
+			err = s.db.WithContext(ctx).Where(`"checkKey" = ?`, checkKey).First(&stored).Error
+		} else {
+			log.Printf("[LEDGER] schema self-heal failed: %v", ensureErr)
+		}
+	}
 	if err == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	if isTableMissingError(err) {
+		// Still absent after a heal attempt (e.g. no DDL permission): report
+		// "no reconciliation yet" instead of failing the admin dashboard.
+		log.Printf("[LEDGER] reconciliation table unavailable, returning empty report: %v", err)
 		return nil, nil
 	}
 	if err != nil {
@@ -481,57 +541,99 @@ func (s *ledgerServiceImpl) runReconciliation(ctx context.Context, scheduled boo
 
 	var report *accounting.ReconciliationReport
 	acquired := true
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if scheduled {
-			if err := tx.Raw("SELECT pg_try_advisory_xact_lock(?)", ledgerReconciliationAdvisoryLockID).Scan(&acquired).Error; err != nil {
-				return fmt.Errorf("acquire ledger reconciliation schedule lock: %w", err)
+
+	run := func() error {
+		report = nil
+		acquired = true
+		return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if scheduled {
+				if err := tx.Raw("SELECT pg_try_advisory_xact_lock(?)", ledgerReconciliationAdvisoryLockID).Scan(&acquired).Error; err != nil {
+					return fmt.Errorf("acquire ledger reconciliation schedule lock: %w", err)
+				}
+				if !acquired {
+					return nil
+				}
 			}
-			if !acquired {
+
+			var err error
+			report, err = accounting.ReconcileWalletsAndLedger(ctx, tx)
+			if err != nil {
+				return err
+			}
+
+			record := models.LedgerReconciliationCheck{
+				TotalDebits:         report.TotalDebits,
+				TotalCredits:        report.TotalCredits,
+				TrialBalanceDiff:    report.TrialBalanceDiff,
+				JournalBalanced:     report.JournalBalanced,
+				WalletCheckingTotal: report.WalletCheckingTotal,
+				LedgerCheckingLiab:  report.LedgerCheckingLiab,
+				CheckingDiff:        report.CheckingDiff,
+				WalletSavingsTotal:  report.WalletSavingsTotal,
+				LedgerSavingsLiab:   report.LedgerSavingsLiab,
+				SavingsDiff:         report.SavingsDiff,
+				IsReconciled:        report.IsReconciled,
+				CheckedAt:           report.CheckedAt,
+				UpdatedAt:           report.CheckedAt,
+			}
+			values := map[string]interface{}{
+				"totalDebits":         record.TotalDebits,
+				"totalCredits":        record.TotalCredits,
+				"trialBalanceDiff":    record.TrialBalanceDiff,
+				"journalBalanced":     record.JournalBalanced,
+				"walletCheckingTotal": record.WalletCheckingTotal,
+				"ledgerCheckingLiab":  record.LedgerCheckingLiab,
+				"checkingDiff":        record.CheckingDiff,
+				"walletSavingsTotal":  record.WalletSavingsTotal,
+				"ledgerSavingsLiab":   record.LedgerSavingsLiab,
+				"savingsDiff":         record.SavingsDiff,
+				"isReconciled":        record.IsReconciled,
+				"checkedAt":           record.CheckedAt,
+				"updatedAt":           record.UpdatedAt,
+			}
+			// Update-then-insert instead of ON CONFLICT: the checkKey unique
+			// constraint is absent on tables that pre-date AutoMigrate.
+			upsert := func(checkKey string) error {
+				record.CheckKey = checkKey
+				res := tx.Model(&models.LedgerReconciliationCheck{}).
+					Where(`"checkKey" = ?`, checkKey).
+					Updates(values)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected > 0 {
+					return nil
+				}
+				if err := tx.Create(&record).Error; err != nil {
+					if isUniqueViolation(err) {
+						// A concurrent run inserted the row between our
+						// UPDATE and INSERT; apply the values over it.
+						return tx.Model(&models.LedgerReconciliationCheck{}).
+							Where(`"checkKey" = ?`, checkKey).
+							Updates(values).Error
+					}
+					return err
+				}
 				return nil
 			}
-		}
+			if err := upsert("latest"); err != nil {
+				return err
+			}
+			if scheduled {
+				return upsert("scheduled")
+			}
+			return upsert("manual")
+		})
+	}
 
-		var err error
-		report, err = accounting.ReconcileWalletsAndLedger(ctx, tx)
-		if err != nil {
-			return err
+	err := run()
+	if isTableMissingError(err) {
+		if ensureErr := s.ensureLedgerSchema(); ensureErr == nil {
+			err = run()
+		} else {
+			log.Printf("[LEDGER] schema self-heal failed: %v", ensureErr)
 		}
-
-		record := models.LedgerReconciliationCheck{
-			TotalDebits:         report.TotalDebits,
-			TotalCredits:        report.TotalCredits,
-			TrialBalanceDiff:    report.TrialBalanceDiff,
-			JournalBalanced:     report.JournalBalanced,
-			WalletCheckingTotal: report.WalletCheckingTotal,
-			LedgerCheckingLiab:  report.LedgerCheckingLiab,
-			CheckingDiff:        report.CheckingDiff,
-			WalletSavingsTotal:  report.WalletSavingsTotal,
-			LedgerSavingsLiab:   report.LedgerSavingsLiab,
-			SavingsDiff:         report.SavingsDiff,
-			IsReconciled:        report.IsReconciled,
-			CheckedAt:           report.CheckedAt,
-			UpdatedAt:           report.CheckedAt,
-		}
-		upsert := func(checkKey string) error {
-			record.CheckKey = checkKey
-			return tx.Clauses(clause.OnConflict{
-				Columns: []clause.Column{{Name: "checkKey"}},
-				DoUpdates: clause.AssignmentColumns([]string{
-					"totalDebits", "totalCredits", "trialBalanceDiff", "journalBalanced",
-					"walletCheckingTotal", "ledgerCheckingLiab", "checkingDiff",
-					"walletSavingsTotal", "ledgerSavingsLiab", "savingsDiff",
-					"isReconciled", "checkedAt", "updatedAt",
-				}),
-			}).Create(&record).Error
-		}
-		if err := upsert("latest"); err != nil {
-			return err
-		}
-		if scheduled {
-			return upsert("scheduled")
-		}
-		return upsert("manual")
-	})
+	}
 	if err != nil {
 		return nil, false, fmt.Errorf("run and persist ledger reconciliation: %w", err)
 	}
