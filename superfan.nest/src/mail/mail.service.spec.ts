@@ -73,7 +73,7 @@ describe('MailService admin invitation labels', () => {
     );
   });
 
-  it('routes Clerk verification codes through the Clerk signup flow', async () => {
+  it('routes TikTok social verification emails to the code-entry flow', async () => {
     jest.spyOn(prisma.user, 'findFirst').mockResolvedValue(null);
     jest.spyOn(prisma.subAdminInvite, 'findFirst').mockResolvedValue(null);
     config.get.mockImplementation((key: string) =>
@@ -92,7 +92,7 @@ describe('MailService admin invitation labels', () => {
       expect.objectContaining({
         context: expect.objectContaining({
           verify_url:
-            'https://app.example.com/verify-email?email=member%40example.com&source=social-signup',
+            'https://app.example.com/verify-email?email=member%40example.com&source=social-signup&provider=tiktok',
         }),
       }),
       expect.any(Object),

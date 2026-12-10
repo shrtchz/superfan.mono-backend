@@ -141,7 +141,14 @@ export class MailService implements OnModuleInit {
         this.configService.get<string>('FRONTEND_URL') ||
         process.env.FRONTEND_URL ||
         'https://superfan.ng';
-      const verify_url = `${frontendUrl.replace(/\/+$/, '')}/verify-email?email=${encodeURIComponent(email)}&source=${source}`;
+      const verificationParams = new URLSearchParams({
+        email,
+        source,
+      });
+      if (source === 'social-signup') {
+        verificationParams.set('provider', 'tiktok');
+      }
+      const verify_url = `${frontendUrl.replace(/\/+$/, '')}/verify-email?${verificationParams.toString()}`;
       const sender = `Superfan <${
         this.configService.get<string>('LOCAL_SENDER_EMAIL') ||
         this.configService.get<string>('PROD_SENDER_EMAIL') ||
