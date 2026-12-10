@@ -75,13 +75,19 @@ function tryConnect() {
 tryConnect();
 '
 
-echo "Synchronizing Prisma schema tables..."
-npx prisma db push --schema=prisma/schema/schema.prisma --accept-data-loss
+echo "Applying database migrations..."
+# One-time baseline: databases created before migration history existed already
+# have the schema, so mark 0_init as applied instead of re-creating its tables.
+if npx prisma db execute --stdin <<'SQL'
+SELECT 1 FROM "User" LIMIT 1;
+SQL
+then
+  npx prisma migrate resolve --applied 0_init >/dev/null 2>&1 || true
+fi
 
-echo "Schema sync completed successfully!"
+npx prisma migrate deploy
 
-echo "Running database seed..."
-npx tsx prisma/seed/seed.ts || echo "Warning: Seed script failed or tsx is not available."
+echo "Database migrations applied successfully."
 
 # Execute the main command
 exec "$@"
