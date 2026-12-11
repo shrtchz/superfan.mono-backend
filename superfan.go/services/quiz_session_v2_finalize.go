@@ -146,11 +146,12 @@ func (s *QuizSessionV2Service) finalizeSession(
 	accuracyBonusPercent := getAccuracyBonusPercent(correctAnswers, totalQuestions)
 	accuracyPercent := calculateSessionAccuracyPercent(correctAnswers, totalQuestions)
 	speedBonusPercent := getSpeedBonusPercent(req.QuizTimeSeconds)
-	dailyStreak, err := updateDailyStreak(req.UserID, now)
+	streakTransition, err := updateDailyStreak(req.UserID, now)
 	if err != nil {
 		return nil, err
 	}
-	streakBonus := getStreakBonusPoints(dailyStreak)
+	dailyStreak := streakTransition.currentDays
+	streakBonus := getStreakBonusPoints(streakTransition.bonusDays)
 
 	accuracyGain := int(math.Round(float64(baseScore) * (float64(accuracyBonusPercent) / 100.0)))
 	speedGain := int(math.Round(float64(baseScore) * (float64(speedBonusPercent) / 100.0)))
@@ -280,10 +281,12 @@ func (s *QuizSessionV2Service) finalizeSession(
 		Result:    result,
 		Responses: mapSubmissionResponses(submission),
 		Streak: map[string]interface{}{
-			"current":     dailyStreak,
-			"bonusPoints": streakBonus,
-			"flameIcon":   true,
-			"message":     streakMessage,
+			"current":          dailyStreak,
+			"previous":         streakTransition.previousDays,
+			"incrementedToday": streakTransition.incrementedToday,
+			"bonusPoints":      streakBonus,
+			"flameIcon":        true,
+			"message":          streakMessage,
 		},
 		Session: models.SessionV2Summary{
 			ID:     sessionID,
@@ -312,11 +315,32 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 		}
 	}
 
-	dailyStreak, err := updateDailyStreak(req.UserID, now)
-	if err != nil {
-		return nil, err
+	var streakTransition dailyStreakTransition
+	if quit {
+		// Quitting with zero answered questions should not increment the daily streak.
+		var user models.User
+		if err := utils.DB.Select("id", "dailyStreak", "lastStreakDate").First(&user, req.UserID).Error; err != nil {
+			return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to load user streak")
+		}
+		current := user.DailyStreak
+		if current < 0 {
+			current = 0
+		}
+		streakTransition = dailyStreakTransition{
+			previousDays:     current,
+			currentDays:      current,
+			bonusDays:        0,
+			incrementedToday: false,
+		}
+	} else {
+		var err error
+		streakTransition, err = updateDailyStreak(req.UserID, now)
+		if err != nil {
+			return nil, err
+		}
 	}
-	streakBonus := getStreakBonusPoints(dailyStreak)
+	dailyStreak := streakTransition.currentDays
+	streakBonus := getStreakBonusPoints(streakTransition.bonusDays)
 	totalPoints := streakBonus + req.AdBonuses
 	amountInNaira, _, finalUSDCAmount, finalUSDTAmount := convertTotalEarningToRewardAmounts(totalPoints)
 
@@ -417,10 +441,12 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 		Result:    result,
 		Responses: []map[string]interface{}{},
 		Streak: map[string]interface{}{
-			"current":     dailyStreak,
-			"bonusPoints": streakBonus,
-			"flameIcon":   true,
-			"message":     streakMessage,
+			"current":          dailyStreak,
+			"previous":         streakTransition.previousDays,
+			"incrementedToday": streakTransition.incrementedToday,
+			"bonusPoints":      streakBonus,
+			"flameIcon":        true,
+			"message":          streakMessage,
 		},
 		Session: models.SessionV2Summary{
 			ID:     sessionID,
@@ -453,50 +479,84 @@ func extractSubmissionFromResult(raw map[string]interface{}) (models.QuizSubmiss
 	return submission, nil
 }
 
-func updateDailyStreak(userID int, now time.Time) (int, error) {
-	var user models.User
-	if err := utils.DB.Select("id", "dailyStreak", "lastStreakDate").First(&user, userID).Error; err != nil {
-		return 0, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to load user streak")
+type dailyStreakTransition struct {
+	previousDays     int
+	currentDays      int
+	bonusDays        int
+	incrementedToday bool
+}
+
+func computeDailyStreakTransition(currentStreak int, lastStreakDate *time.Time, now time.Time) dailyStreakTransition {
+	if currentStreak < 0 {
+		currentStreak = 0
 	}
 
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	newStreak := 1
+	loc := lagosLocation()
+	nowLagos := now.In(loc)
+	todayStart := time.Date(nowLagos.Year(), nowLagos.Month(), nowLagos.Day(), 0, 0, 0, 0, loc)
 
-	if user.LastStreakDate != nil {
-		last := *user.LastStreakDate
-		lastDay := time.Date(last.Year(), last.Month(), last.Day(), 0, 0, 0, 0, last.Location())
-		diffDays := int(today.Sub(lastDay).Hours() / 24)
-		switch {
-		case diffDays == 0:
-			return user.DailyStreak, nil
-		case diffDays == 1:
-			newStreak = user.DailyStreak + 1
-		default:
-			// Missed one or more days: reset streak. For the quiz that detects the miss
-			// we give no streak bonus (return 0), but record a new streak start so
-			// subsequent quizzes begin at 1.
-			if err := utils.DB.Model(&models.User{}).
-				Where("id = ?", userID).
-				Updates(map[string]interface{}{
-					"dailyStreak":    1,
-					"lastStreakDate": now,
-				}).Error; err != nil {
-				return 0, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to reset daily streak")
-			}
-			return 0, nil
+	if lastStreakDate == nil {
+		return dailyStreakTransition{
+			previousDays:     0,
+			currentDays:      1,
+			bonusDays:        1,
+			incrementedToday: true,
 		}
+	}
+
+	lastLagos := lastStreakDate.In(loc)
+	lastStart := time.Date(lastLagos.Year(), lastLagos.Month(), lastLagos.Day(), 0, 0, 0, 0, loc)
+	diffDays := int(math.Round(todayStart.Sub(lastStart).Hours() / 24))
+
+	switch {
+	case diffDays <= 0:
+		return dailyStreakTransition{
+			previousDays:     currentStreak,
+			currentDays:      currentStreak,
+			bonusDays:        currentStreak,
+			incrementedToday: false,
+		}
+	case diffDays == 1:
+		nextStreak := currentStreak + 1
+		return dailyStreakTransition{
+			previousDays:     currentStreak,
+			currentDays:      nextStreak,
+			bonusDays:        nextStreak,
+			incrementedToday: true,
+		}
+	default:
+		// Missed one or more days: reset streak to 1 in DB, but award no streak
+		// bonus (bonusDays = 0) on the quiz that detects the miss.
+		return dailyStreakTransition{
+			previousDays:     0,
+			currentDays:      1,
+			bonusDays:        0,
+			incrementedToday: true,
+		}
+	}
+}
+
+func updateDailyStreak(userID int, now time.Time) (dailyStreakTransition, error) {
+	var user models.User
+	if err := utils.DB.Select("id", "dailyStreak", "lastStreakDate").First(&user, userID).Error; err != nil {
+		return dailyStreakTransition{}, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to load user streak")
+	}
+
+	transition := computeDailyStreakTransition(user.DailyStreak, user.LastStreakDate, now)
+	if !transition.incrementedToday {
+		return transition, nil
 	}
 
 	if err := utils.DB.Model(&models.User{}).
 		Where("id = ?", userID).
 		Updates(map[string]interface{}{
-			"dailyStreak":    newStreak,
+			"dailyStreak":    transition.currentDays,
 			"lastStreakDate": now,
 		}).Error; err != nil {
-		return 0, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to update daily streak")
+		return dailyStreakTransition{}, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to update daily streak")
 	}
 
-	return newStreak, nil
+	return transition, nil
 }
 
 type referralFirstTestNotification struct {
