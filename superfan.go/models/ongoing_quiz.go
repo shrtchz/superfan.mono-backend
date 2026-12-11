@@ -28,6 +28,7 @@ type OngoingQuiz struct {
 	SpeedBonus          *int            `gorm:"column:speedBonus" json:"speedBonus"`
 	StreakMultiplier    *int            `gorm:"column:streakMultiplier" json:"streakMultiplier"`
 	AdBonuses           *int            `gorm:"column:adBonuses" json:"adBonuses"`
+	QuizTimeSeconds     *int            `gorm:"column:quizTimeSeconds" json:"quizTimeSeconds"`
 	QuizTime            *string         `gorm:"column:quizTime" json:"quizTime"`
 	TimeRemaining       int             `gorm:"column:timeRemaining" json:"timeRemaining"`
 	Questions           json.RawMessage `gorm:"column:questions;type:jsonb" json:"questions"`

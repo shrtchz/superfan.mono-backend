@@ -1545,6 +1545,44 @@ async getCard(userId: number): Promise<any> {
     return formatter.format(left) === formatter.format(right);
   }
 
+  private lagosDateKey(date: Date): string {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Lagos',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+  }
+
+  private addDaysToKey(dayKey: string, days: number): string {
+    const anchor = new Date(`${dayKey}T12:00:00.000Z`);
+    anchor.setUTCDate(anchor.getUTCDate() + days);
+    return anchor.toISOString().slice(0, 10);
+  }
+
+  private lagosWeek(now: Date, lastStreakKey: string | null, currentStreak: number) {
+    const todayKey = this.lagosDateKey(now);
+    const tomorrowKey = this.addDaysToKey(todayKey, 1);
+    const doneKeys = new Set<string>();
+    if (lastStreakKey && currentStreak > 0) {
+      for (let index = 0; index < currentStreak; index += 1) {
+        doneKeys.add(this.addDaysToKey(lastStreakKey, -index));
+      }
+    }
+    const labels = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+    return Array.from({ length: 7 }, (_, index) => {
+      const dayKey = this.addDaysToKey(todayKey, index - 5);
+      const anchor = new Date(`${dayKey}T12:00:00.000Z`);
+      return {
+        date: dayKey,
+        label: labels[anchor.getUTCDay()],
+        done: doneKeys.has(dayKey),
+        isToday: dayKey === todayKey,
+        isTomorrow: dayKey === tomorrowKey,
+      };
+    });
+  }
+
   async getUserStreak(userId: number): Promise<any> {
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -1559,13 +1597,43 @@ async getCard(userId: number): Promise<any> {
       throw new NotFoundException('User not found');
     }
 
+    const now = new Date();
+    const todayKey = this.lagosDateKey(now);
+    const yesterdayKey = this.addDaysToKey(todayKey, -1);
+    const lastStreakKey = user.lastStreakDate
+      ? this.lagosDateKey(user.lastStreakDate)
+      : null;
+
     const welcomeSeenToday = Boolean(
       user.lastStreakWelcomeAt &&
-        this.isSameLagosDay(user.lastStreakWelcomeAt, new Date()),
+        this.isSameLagosDay(user.lastStreakWelcomeAt, now),
     );
+    const todayCounted = Boolean(lastStreakKey && lastStreakKey === todayKey);
+    const streakLost = Boolean(
+      user.dailyStreak > 0 &&
+        lastStreakKey &&
+        lastStreakKey !== todayKey &&
+        lastStreakKey !== yesterdayKey,
+    );
+    const current =
+      user.dailyStreak > 0 &&
+      (todayCounted || lastStreakKey === yesterdayKey)
+        ? user.dailyStreak
+        : 0;
+    const showA1 =
+      current >= 1 &&
+      !todayCounted &&
+      !streakLost &&
+      lastStreakKey === yesterdayKey &&
+      !welcomeSeenToday;
 
     return {
       dailyStreak: user.dailyStreak,
+      current,
+      todayCounted,
+      streakLost,
+      showA1,
+      week: this.lagosWeek(now, lastStreakKey, current),
       lastStreakDate: user.lastStreakDate,
       lastStreakWelcomeAt: user.lastStreakWelcomeAt,
       welcomeSeenToday,
