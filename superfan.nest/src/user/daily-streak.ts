@@ -56,6 +56,15 @@ export function computeDailyStreakTransition(
 		};
 	}
 
+	if (Number.isNaN(lastStreakDate.getTime())) {
+		return {
+			previousDays: 0,
+			currentDays: 1,
+			bonusDays: 0,
+			incrementedToday: true,
+		};
+	}
+
 	const todayKey = formatLagosDateKey(now);
 	const lastKey = formatLagosDateKey(lastStreakDate);
 

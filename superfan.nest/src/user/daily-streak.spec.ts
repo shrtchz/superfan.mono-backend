@@ -62,4 +62,14 @@ describe('daily streak (Africa/Lagos)', () => {
 			incrementedToday: false,
 		});
 	});
+
+	it('treats an invalid stored date as a missed day instead of throwing', () => {
+		const now = new Date('2026-12-11T09:00:00+01:00');
+		expect(computeDailyStreakTransition(4, new Date('not-a-date'), now)).toEqual({
+			previousDays: 0,
+			currentDays: 1,
+			bonusDays: 0,
+			incrementedToday: true,
+		});
+	});
 });
