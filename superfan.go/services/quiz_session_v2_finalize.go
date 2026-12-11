@@ -186,7 +186,8 @@ func (s *QuizSessionV2Service) finalizeSession(
 		streakTransition = transition
 		dailyStreak = transition.currentDays
 		streakBonus = getStreakBonusPoints(transition.bonusDays)
-		streakModal = resolveStreakModalForSubmit(tx, req.UserID, now, transition, quit, len(submission.Responses))
+		// Quit is graded exactly like a submit; only zero answers opt out.
+		streakModal = resolveStreakModalForSubmit(tx, req.UserID, now, transition, len(submission.Responses))
 
 		accuracyGain = int(math.Round(float64(baseScore) * (float64(accuracyBonusPercent) / 100.0)))
 		speedGain = int(math.Round(float64(baseScore) * (float64(speedBonusPercent) / 100.0)))
@@ -669,8 +670,8 @@ func resolveSessionElapsedSeconds(record *models.OngoingQuiz, now time.Time, fal
 
 // resolveStreakModalForSubmit decides A2 (first counted quiz today), B (the first
 // later quiz at least two hours after it), or none.
-func resolveStreakModalForSubmit(db *gorm.DB, userID int, now time.Time, transition dailyStreakTransition, quit bool, attempted int) string {
-	if quit || attempted <= 0 || transition.currentDays <= 0 {
+func resolveStreakModalForSubmit(db *gorm.DB, userID int, now time.Time, transition dailyStreakTransition, attempted int) string {
+	if attempted <= 0 || transition.currentDays <= 0 {
 		return ""
 	}
 	if transition.incrementedToday {
@@ -696,13 +697,13 @@ func resolveStreakModalForSubmit(db *gorm.DB, userID int, now time.Time, transit
 		}
 	}
 
-	return decideStreakModal(now, transition, quit, attempted, firstCompletedAt, ok, laterCount)
+	return decideStreakModal(now, transition, attempted, firstCompletedAt, ok, laterCount)
 }
 
 // decideStreakModal is the pure A2/B policy, kept separate from the queries so
 // the rules are unit-testable without a database.
-func decideStreakModal(now time.Time, transition dailyStreakTransition, quit bool, attempted int, firstCompletedAt time.Time, hasFirstCompleted bool, laterSessionCount int64) string {
-	if quit || attempted <= 0 || transition.currentDays <= 0 {
+func decideStreakModal(now time.Time, transition dailyStreakTransition, attempted int, firstCompletedAt time.Time, hasFirstCompleted bool, laterSessionCount int64) string {
+	if attempted <= 0 || transition.currentDays <= 0 {
 		return ""
 	}
 	if transition.incrementedToday {

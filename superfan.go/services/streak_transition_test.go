@@ -143,27 +143,25 @@ func TestDecideStreakModal(t *testing.T) {
 	cases := []struct {
 		name          string
 		transition    dailyStreakTransition
-		quit          bool
 		attempted     int
 		first         time.Time
 		hasFirst      bool
 		laterSessions int64
 		want          string
 	}{
-		{"first counted quiz shows A2", incremented, false, 5, time.Time{}, false, 0, "A2"},
-		{"quit never shows a modal", incremented, true, 5, time.Time{}, false, 0, ""},
-		{"zero answers never show a modal", steady, false, 0, threeHoursAgo, true, 0, ""},
-		{"zero effective streak never shows a modal", dailyStreakTransition{currentDays: 1, incrementedToday: true}, false, 5, time.Time{}, false, 0, "A2"},
-		{"no first qualified session shows none", dailyStreakTransition{currentDays: 0}, false, 5, time.Time{}, false, 0, ""},
-		{"later quiz inside the two hour window shows none", steady, false, 5, now.Add(-time.Hour), true, 0, ""},
-		{"first later quiz after the window shows B", steady, false, 5, threeHoursAgo, true, 0, "B"},
-		{"exactly at the window boundary shows B", steady, false, 5, twoHoursAgo, true, 0, "B"},
-		{"a second later quiz the same day shows none", steady, false, 5, threeHoursAgo, true, 1, ""},
+		{"first counted quiz shows A2", incremented, 5, time.Time{}, false, 0, "A2"},
+		{"zero answers never show a modal", steady, 0, threeHoursAgo, true, 0, ""},
+		{"zero effective streak never shows a modal", dailyStreakTransition{currentDays: 1, incrementedToday: true}, 5, time.Time{}, false, 0, "A2"},
+		{"no first qualified session shows none", dailyStreakTransition{currentDays: 0}, 5, time.Time{}, false, 0, ""},
+		{"later quiz inside the two hour window shows none", steady, 5, now.Add(-time.Hour), true, 0, ""},
+		{"first later quiz after the window shows B", steady, 5, threeHoursAgo, true, 0, "B"},
+		{"exactly at the window boundary shows B", steady, 5, twoHoursAgo, true, 0, "B"},
+		{"a second later quiz the same day shows none", steady, 5, threeHoursAgo, true, 1, ""},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := decideStreakModal(now, tc.transition, tc.quit, tc.attempted, tc.first, tc.hasFirst, tc.laterSessions)
+			got := decideStreakModal(now, tc.transition, tc.attempted, tc.first, tc.hasFirst, tc.laterSessions)
 			if got != tc.want {
 				t.Fatalf("decideStreakModal() = %q, want %q", got, tc.want)
 			}
@@ -223,7 +221,7 @@ func TestResolveStreakModalForSubmitIntegration(t *testing.T) {
 	t.Run("first later quiz shows B", func(t *testing.T) {
 		now := time.Date(2026, 12, 11, 12, 0, 0, 0, loc)
 		insertSession(fmt.Sprintf("it-b-%d", time.Now().UnixNano()), now.Add(-3*time.Hour), 5)
-		if got := resolveStreakModalForSubmit(tx, userID, now, steady, false, 5); got != "B" {
+		if got := resolveStreakModalForSubmit(tx, userID, now, steady, 5); got != "B" {
 			t.Fatalf("got %q, want B", got)
 		}
 	})
@@ -232,7 +230,7 @@ func TestResolveStreakModalForSubmitIntegration(t *testing.T) {
 		now := time.Date(2026, 12, 12, 12, 0, 0, 0, loc)
 		insertSession(fmt.Sprintf("it-b2a-%d", time.Now().UnixNano()), now.Add(-4*time.Hour), 5)
 		insertSession(fmt.Sprintf("it-b2b-%d", time.Now().UnixNano()+1), now.Add(-3*time.Hour), 5)
-		if got := resolveStreakModalForSubmit(tx, userID, now, steady, false, 5); got != "" {
+		if got := resolveStreakModalForSubmit(tx, userID, now, steady, 5); got != "" {
 			t.Fatalf("got %q, want empty", got)
 		}
 	})
@@ -240,7 +238,7 @@ func TestResolveStreakModalForSubmitIntegration(t *testing.T) {
 	t.Run("inside the two hour window shows none", func(t *testing.T) {
 		now := time.Date(2026, 12, 13, 12, 0, 0, 0, loc)
 		insertSession(fmt.Sprintf("it-window-%d", time.Now().UnixNano()), now.Add(-time.Hour), 5)
-		if got := resolveStreakModalForSubmit(tx, userID, now, steady, false, 5); got != "" {
+		if got := resolveStreakModalForSubmit(tx, userID, now, steady, 5); got != "" {
 			t.Fatalf("got %q, want empty", got)
 		}
 	})
@@ -248,7 +246,7 @@ func TestResolveStreakModalForSubmitIntegration(t *testing.T) {
 	t.Run("zero-answer sessions do not count as the first quiz", func(t *testing.T) {
 		now := time.Date(2026, 12, 14, 12, 0, 0, 0, loc)
 		insertSession(fmt.Sprintf("it-zero-%d", time.Now().UnixNano()), now.Add(-3*time.Hour), 0)
-		if got := resolveStreakModalForSubmit(tx, userID, now, steady, false, 5); got != "" {
+		if got := resolveStreakModalForSubmit(tx, userID, now, steady, 5); got != "" {
 			t.Fatalf("got %q, want empty", got)
 		}
 	})
