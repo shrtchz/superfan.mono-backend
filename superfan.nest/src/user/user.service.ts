@@ -25,6 +25,12 @@ import { MailService } from '../mail/mail.service';
 import { NotificationService } from '../notification/notification.service';
 
 import { prisma } from '../prisma/prisma';
+import {
+	addDaysToLagosKey,
+	computeDailyStreakTransition,
+	FINALIZE_LOCK_NAMESPACE,
+	formatLagosDateKey,
+} from './daily-streak';
 import { calculateTierStatistics, TierStatisticsResponse } from './tier-engine';
 import { TaskService } from '../tasks/tasks.service';
 import { WalletService } from '../wallet/wallet.service';
@@ -1536,28 +1542,15 @@ async getCard(userId: number): Promise<any> {
   }
 
   private isSameLagosDay(left: Date, right: Date): boolean {
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Africa/Lagos',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-    return formatter.format(left) === formatter.format(right);
+    return formatLagosDateKey(left) === formatLagosDateKey(right);
   }
 
   private lagosDateKey(date: Date): string {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Africa/Lagos',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(date);
+    return formatLagosDateKey(date);
   }
 
   private addDaysToKey(dayKey: string, days: number): string {
-    const anchor = new Date(`${dayKey}T12:00:00.000Z`);
-    anchor.setUTCDate(anchor.getUTCDate() + days);
-    return anchor.toISOString().slice(0, 10);
+    return addDaysToLagosKey(dayKey, days);
   }
 
   private lagosWeek(now: Date, lastStreakKey: string | null, currentStreak: number) {
@@ -3676,55 +3669,50 @@ async sweepExpiredSubscriptions(): Promise<number> {
     return `${year}-${month}-${day}`;
   }
 
-async updateDailyStreak(userId: number): Promise<{ streak: number; milestoneReached: boolean }> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { dailyStreak: true, lastStreakDate: true },
-  });
+  async updateDailyStreak(userId: number): Promise<{ streak: number }> {
+    const now = new Date();
+    const { transition, priorStreak } = await prisma.$transaction(
+      async (tx) => {
+        // Same transaction-scoped key as the Go quiz finalizer, so a legacy
+        // submit and a v2 finalize cannot interleave a streak transition.
+        // executeRaw avoids Prisma deserializing the function's void result.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${FINALIZE_LOCK_NAMESPACE}::int, ${userId}::int)`;
 
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        const user = await tx.user.findUnique({
+          where: { id: userId },
+          select: { dailyStreak: true, lastStreakDate: true },
+        });
+        if (!user) {
+          throw new NotFoundException('User not found');
+        }
 
-  let newStreak = 1;
-  let streakWasReset = false;
+        const priorStreak = user.dailyStreak ?? 0;
+        const next = computeDailyStreakTransition(priorStreak, user.lastStreakDate, now);
+        if (next.incrementedToday) {
+          await tx.user.update({
+            where: { id: userId },
+            data: { dailyStreak: next.currentDays, lastStreakDate: now },
+          });
+        }
+        return { transition: next, priorStreak };
+      },
+      { timeout: 15000 },
+    );
 
-  if (user?.lastStreakDate) {
-    const last = new Date(user.lastStreakDate);
-    const lastDay = new Date(last.getFullYear(), last.getMonth(), last.getDate());
-
-    const diffInDays = (today.getTime() - lastDay.getTime()) / (1000 * 60 * 60 * 24);
-
-    if (diffInDays === 0) {
-      // Same day — no change, no milestone check needed
-      return { streak: user.dailyStreak, milestoneReached: false };
-    } else if (diffInDays === 1) {
-      newStreak = user.dailyStreak + 1;
-    } else {
-      newStreak = 1;
-        streakWasReset = user.dailyStreak > 0;
+    try {
+      const streakWasReset =
+        transition.incrementedToday && transition.bonusDays === 0 && priorStreak > 0;
+      if (streakWasReset) {
+        await this.notificationService.streakReset(userId);
+      } else if (transition.incrementedToday && transition.currentDays === 5) {
+        await this.notificationService.streakMilestone(userId, transition.currentDays);
+      }
+    } catch (error) {
+      this.logger.warn(`Failed to send streak notification for user ${userId}: ${error}`);
     }
+
+    return { streak: transition.currentDays };
   }
-
-  await prisma.user.update({
-    where: { id: userId },
-    data: { dailyStreak: newStreak, lastStreakDate: now },
-  });
-
-  try {
-    if (streakWasReset) {
-      await this.notificationService.streakReset(userId);
-    } else if (newStreak === 5) {
-      await this.notificationService.streakMilestone(userId, newStreak);
-    }
-  } catch (error) {
-    this.logger.warn(`Failed to send streak notification for user ${userId}: ${error}`);
-  }
-
-  return {
-    streak: newStreak,
-    milestoneReached: newStreak === 7, // 👈 true only the moment it hits 7
-  };
-}
 
 async findUserByEmail(email: string): Promise<any> {
   return prisma.user.findUnique({

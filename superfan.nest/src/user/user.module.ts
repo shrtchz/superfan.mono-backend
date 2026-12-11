@@ -11,7 +11,6 @@ import { WalletModule } from "../wallet/wallet.module";
 import { PresenceGateway } from './gateway/presence.gateway';
 import { UserController } from "./user.controller";
 import { UserService } from "./user.service";
-import { UserListener } from "./user.listener";
 import { DiditService } from "./didit.service";
 import { TwoFactorController } from "./two-factor/two-factor.controller";
 import { TwoFactorService } from "./two-factor/two-factor.service";
@@ -39,7 +38,6 @@ import { ExchangeRateService } from "../common/services/exchange-rate.service";
     providers: [
         UserService, 
         PresenceGateway, 
-        UserListener, 
         AccessControlService,
         DiditService,
         TwoFactorService,
