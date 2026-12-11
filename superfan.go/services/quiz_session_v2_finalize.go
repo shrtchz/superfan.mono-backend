@@ -65,7 +65,7 @@ func getEnvironmentPointsToNairaRate() int {
 
 func convertTotalEarningToRewardAmounts(totalEarning int) (amountInNaira float64, finalNairaAmount int, finalUSDCAmount int, finalUSDTAmount int) {
 	pointsToNairaRate := getPointsToNairaRate()
-	amountInNaira = float64(totalEarning) / float64(pointsToNairaRate)
+	amountInNaira = math.Round(float64(totalEarning)/float64(pointsToNairaRate)*100) / 100
 	finalNairaAmount, finalUSDCAmount, finalUSDTAmount = computeSessionEarnings(totalEarning)
 	return amountInNaira, finalNairaAmount, finalUSDCAmount, finalUSDTAmount
 }
@@ -101,10 +101,20 @@ func (s *QuizSessionV2Service) finalizeSession(
 		return nil, err
 	}
 
-	lookup, err := loadSessionByID(sessionID, req.UserID, false)
+	lookup, err := loadSessionByID(sessionID, req.UserID, true)
 	if err != nil {
 		return nil, err
 	}
+	if lookup.record.IsCompleted {
+		// Retried submit: replay the stored result instead of grading or paying twice.
+		return s.replayFinalizedSession(req, lookup)
+	}
+
+	now, err := lagosNow()
+	if err != nil {
+		return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to resolve timezone")
+	}
+	quizTimeSeconds := resolveSessionElapsedSeconds(lookup.record, now, req.QuizTimeSeconds)
 
 	responses := buildSubmitResponsesFromSession(lookup.record)
 	if len(responses) == 0 {
@@ -116,8 +126,9 @@ func (s *QuizSessionV2Service) finalizeSession(
 
 	submitPayload := models.SubmitQuizRequest{
 		UserID:     strconv.Itoa(req.UserID),
+		SessionID:  sessionID,
 		RewardType: req.RewardType,
-		QuizTime:   strconv.Itoa(req.QuizTimeSeconds),
+		QuizTime:   strconv.Itoa(quizTimeSeconds),
 		Responses:  responses,
 	}
 
@@ -131,11 +142,6 @@ func (s *QuizSessionV2Service) finalizeSession(
 		return nil, err
 	}
 
-	now, err := lagosNow()
-	if err != nil {
-		return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to resolve timezone")
-	}
-
 	totalQuestions := lookup.record.TotalQuestions
 	if totalQuestions <= 0 {
 		totalQuestions = len(submission.Responses)
@@ -145,19 +151,7 @@ func (s *QuizSessionV2Service) finalizeSession(
 	baseScore := submission.TotalEarning
 	accuracyBonusPercent := getAccuracyBonusPercent(correctAnswers, totalQuestions)
 	accuracyPercent := calculateSessionAccuracyPercent(correctAnswers, totalQuestions)
-	speedBonusPercent := getSpeedBonusPercent(req.QuizTimeSeconds)
-	streakTransition, err := updateDailyStreak(req.UserID, now)
-	if err != nil {
-		return nil, err
-	}
-	dailyStreak := streakTransition.currentDays
-	streakBonus := getStreakBonusPoints(streakTransition.bonusDays)
-
-	accuracyGain := int(math.Round(float64(baseScore) * (float64(accuracyBonusPercent) / 100.0)))
-	speedGain := int(math.Round(float64(baseScore) * (float64(speedBonusPercent) / 100.0)))
-	adBonusPoints := req.AdBonuses
-	totalPoints := baseScore + accuracyGain + speedGain + adBonusPoints + streakBonus
-	amountInNaira, _, finalUSDCAmount, finalUSDTAmount := convertTotalEarningToRewardAmounts(totalPoints)
+	speedBonusPercent := getSpeedBonusPercent(quizTimeSeconds)
 
 	testLevel := lookup.record.TestLevel
 	status := "completed"
@@ -165,8 +159,41 @@ func (s *QuizSessionV2Service) finalizeSession(
 		status = "quit"
 	}
 
+	var (
+		streakTransition dailyStreakTransition
+		dailyStreak      int
+		streakBonus      int
+		streakModal      string
+		accuracyGain     int
+		speedGain        int
+		adBonusPoints    int
+		totalPoints      int
+		amountInNaira    float64
+		finalUSDCAmount  int
+		finalUSDTAmount  int
+	)
 	var referralNotification *referralFirstTestNotification
 	if err := utils.DB.Transaction(func(tx *gorm.DB) error {
+		// Serialize per user so the streak transition and the A2/B decision see
+		// earlier commits and are computed exactly once.
+		if err := lockUserFinalize(tx, req.UserID); err != nil {
+			return err
+		}
+		transition, err := updateDailyStreak(tx, req.UserID, now)
+		if err != nil {
+			return err
+		}
+		streakTransition = transition
+		dailyStreak = transition.currentDays
+		streakBonus = getStreakBonusPoints(transition.bonusDays)
+		streakModal = resolveStreakModalForSubmit(tx, req.UserID, now, transition, quit, len(submission.Responses))
+
+		accuracyGain = int(math.Round(float64(baseScore) * (float64(accuracyBonusPercent) / 100.0)))
+		speedGain = int(math.Round(float64(baseScore) * (float64(speedBonusPercent) / 100.0)))
+		adBonusPoints = req.AdBonuses
+		totalPoints = baseScore + accuracyGain + speedGain + adBonusPoints + streakBonus
+		amountInNaira, _, finalUSDCAmount, finalUSDTAmount = convertTotalEarningToRewardAmounts(totalPoints)
+
 		updated := tx.Model(&models.OngoingQuiz{}).
 			Where(`"id" = ? AND "userId" = ? AND "isCompleted" = ?`, sessionID, req.UserID, false).
 			Updates(map[string]interface{}{
@@ -176,7 +203,8 @@ func (s *QuizSessionV2Service) finalizeSession(
 				"totalEarninginNaira": amountInNaira,
 				"totalEarninginUSDC":  finalUSDCAmount,
 				"totalEarninginUSDT":  finalUSDTAmount,
-				"quizTime":            strconv.Itoa(req.QuizTimeSeconds),
+				"quizTimeSeconds":     quizTimeSeconds,
+				"quizTime":            strconv.Itoa(quizTimeSeconds),
 				"baseScore":           baseScore,
 				"accuracyPercent":     accuracyPercent,
 				"correctAnswers":      correctAnswers,
@@ -207,7 +235,7 @@ func (s *QuizSessionV2Service) finalizeSession(
 
 		if len(submission.Responses) > 0 {
 			accuracyLabel := fmt.Sprintf("%d%%", accuracyBonusPercent)
-			quizTime := strconv.Itoa(req.QuizTimeSeconds)
+			quizTime := strconv.Itoa(quizTimeSeconds)
 			leaderboardRows := make([]models.QuizLeaderboard, 0, len(submission.Responses))
 			for _, item := range submission.Responses {
 				leaderboardRows = append(leaderboardRows, models.QuizLeaderboard{
@@ -242,6 +270,10 @@ func (s *QuizSessionV2Service) finalizeSession(
 		return nil
 	}); err != nil {
 		if errors.Is(err, errSessionAlreadyCompleted) {
+			refreshed, loadErr := loadSessionByID(sessionID, req.UserID, true)
+			if loadErr == nil && refreshed.record.IsCompleted {
+				return s.replayFinalizedSession(req, refreshed)
+			}
 			return nil, utils.NewAppError(http.StatusConflict, "SESSION_ALREADY_COMPLETED", "Quiz session has already been completed.")
 		}
 		log.Printf("[CompleteQuizSessionV2] finalize transaction failed (session=%s user=%d): %v", sessionID, req.UserID, err)
@@ -262,8 +294,9 @@ func (s *QuizSessionV2Service) finalizeSession(
 		"amountInNaira":    amountInNaira,
 		"rewardType":       req.RewardType,
 		"accuracyPercent":  accuracyPercent,
-		"quizTimeSeconds":  req.QuizTimeSeconds,
+		"quizTimeSeconds":  quizTimeSeconds,
 		"submittedAt":      isoTime(submission.SubmittedAt),
+		"streakModal":      streakModal,
 		"bonuses": map[string]interface{}{
 			"accuracy": map[string]interface{}{"percent": accuracyBonusPercent, "points": accuracyGain},
 			"speed":    map[string]interface{}{"percent": speedBonusPercent, "points": speedGain},
@@ -287,6 +320,8 @@ func (s *QuizSessionV2Service) finalizeSession(
 			"bonusPoints":      streakBonus,
 			"flameIcon":        true,
 			"message":          streakMessage,
+			"streakModal":      streakModal,
+			"todayDate":        lagosDateKey(now),
 		},
 		Session: models.SessionV2Summary{
 			ID:     sessionID,
@@ -306,6 +341,7 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 	if err != nil {
 		return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to resolve timezone")
 	}
+	quizTimeSeconds := resolveSessionElapsedSeconds(lookup.record, now, req.QuizTimeSeconds)
 
 	totalQuestions := lookup.record.TotalQuestions
 	if totalQuestions <= 0 && len(lookup.record.Questions) > 0 {
@@ -315,29 +351,18 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 		}
 	}
 
-	var streakTransition dailyStreakTransition
-	if quit {
-		// Quitting with zero answered questions should not increment the daily streak.
-		var user models.User
-		if err := utils.DB.Select("id", "dailyStreak", "lastStreakDate").First(&user, req.UserID).Error; err != nil {
-			return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to load user streak")
-		}
-		current := user.DailyStreak
-		if current < 0 {
-			current = 0
-		}
-		streakTransition = dailyStreakTransition{
-			previousDays:     current,
-			currentDays:      current,
-			bonusDays:        0,
-			incrementedToday: false,
-		}
-	} else {
-		var err error
-		streakTransition, err = updateDailyStreak(req.UserID, now)
-		if err != nil {
-			return nil, err
-		}
+	// A zero-answer finalize is not "at least one quiz submitted", so it must not
+	// advance the daily streak (quit or not).
+	var user models.User
+	if err := utils.DB.Select("id", "dailyStreak", "lastStreakDate").First(&user, req.UserID).Error; err != nil {
+		return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to load user streak")
+	}
+	current := effectiveStreakDays(user.DailyStreak, user.LastStreakDate, now)
+	streakTransition := dailyStreakTransition{
+		previousDays:     current,
+		currentDays:      current,
+		bonusDays:        0,
+		incrementedToday: false,
 	}
 	dailyStreak := streakTransition.currentDays
 	streakBonus := getStreakBonusPoints(streakTransition.bonusDays)
@@ -357,7 +382,8 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 				"totalEarninginNaira": amountInNaira,
 				"totalEarninginUSDC":  finalUSDCAmount,
 				"totalEarninginUSDT":  finalUSDTAmount,
-				"quizTime":            strconv.Itoa(req.QuizTimeSeconds),
+				"quizTimeSeconds":     quizTimeSeconds,
+				"quizTime":            strconv.Itoa(quizTimeSeconds),
 				"baseScore":           0,
 				"accuracyPercent":     0,
 				"correctAnswers":      0,
@@ -397,6 +423,10 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 		return nil
 	}); err != nil {
 		if errors.Is(err, errSessionAlreadyCompleted) {
+			refreshed, loadErr := loadSessionByID(sessionID, req.UserID, true)
+			if loadErr == nil && refreshed.record.IsCompleted {
+				return s.replayFinalizedSession(req, refreshed)
+			}
 			return nil, utils.NewAppError(http.StatusConflict, "SESSION_ALREADY_COMPLETED", "Quiz session has already been completed.")
 		}
 		log.Printf("[CompleteQuizSessionV2] finalize transaction failed (session=%s user=%d): %v", sessionID, req.UserID, err)
@@ -422,8 +452,9 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 		"totalPoints":      totalPoints,
 		"amountInNaira":    amountInNaira,
 		"rewardType":       req.RewardType,
-		"quizTimeSeconds":  req.QuizTimeSeconds,
+		"quizTimeSeconds":  quizTimeSeconds,
 		"submittedAt":      isoTime(now),
+		"streakModal":      "",
 		"bonuses": map[string]interface{}{
 			"accuracy": map[string]interface{}{"percent": 0, "points": 0},
 			"speed":    map[string]interface{}{"percent": 0, "points": 0},
@@ -447,6 +478,8 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 			"bonusPoints":      streakBonus,
 			"flameIcon":        true,
 			"message":          streakMessage,
+			"streakModal":      "",
+			"todayDate":        lagosDateKey(now),
 		},
 		Session: models.SessionV2Summary{
 			ID:     sessionID,
@@ -536,9 +569,9 @@ func computeDailyStreakTransition(currentStreak int, lastStreakDate *time.Time, 
 	}
 }
 
-func updateDailyStreak(userID int, now time.Time) (dailyStreakTransition, error) {
+func updateDailyStreak(db *gorm.DB, userID int, now time.Time) (dailyStreakTransition, error) {
 	var user models.User
-	if err := utils.DB.Select("id", "dailyStreak", "lastStreakDate").First(&user, userID).Error; err != nil {
+	if err := db.Select("id", "dailyStreak", "lastStreakDate").First(&user, userID).Error; err != nil {
 		return dailyStreakTransition{}, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to load user streak")
 	}
 
@@ -547,17 +580,367 @@ func updateDailyStreak(userID int, now time.Time) (dailyStreakTransition, error)
 		return transition, nil
 	}
 
-	if err := utils.DB.Model(&models.User{}).
+	if err := db.Model(&models.User{}).
 		Where("id = ?", userID).
 		Updates(map[string]interface{}{
-			"dailyStreak":         transition.currentDays,
-			"lastStreakDate":      now,
-			"lastStreakWelcomeAt": now,
+			"dailyStreak":    transition.currentDays,
+			"lastStreakDate": now,
 		}).Error; err != nil {
 		return dailyStreakTransition{}, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to update daily streak")
 	}
 
 	return transition, nil
+}
+
+const streakComebackWindow = 2 * time.Hour
+
+// finalizeLockNamespace namespaces the per-user finalize advisory lock so it
+// cannot collide with unrelated advisory locks in the same database.
+const finalizeLockNamespace = 724001
+
+// lockUserFinalize serializes finalize decisions per user on Postgres. The lock
+// is transaction-scoped, so the B-modal "once per day" count cannot race when
+// two sessions finalize at the same time.
+func lockUserFinalize(tx *gorm.DB, userID int) error {
+	if tx.Dialector == nil || tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	if err := tx.Exec("SELECT pg_advisory_xact_lock(?, ?)", finalizeLockNamespace, userID).Error; err != nil {
+		return fmt.Errorf("acquire finalize lock: %w", err)
+	}
+	return nil
+}
+
+func lagosDayBounds(now time.Time) (time.Time, time.Time) {
+	loc := lagosLocation()
+	local := now.In(loc)
+	start := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
+	return start, start.AddDate(0, 0, 1)
+}
+
+// lagosDateKey renders the WAT calendar day so clients draw streak weeks on the
+// same day boundary the server uses, regardless of the device timezone.
+func lagosDateKey(t time.Time) string {
+	return t.In(lagosLocation()).Format("2006-01-02")
+}
+
+// effectiveStreakDays returns 0 once a full WAT day has passed without a quiz.
+func effectiveStreakDays(dailyStreak int, lastStreakDate *time.Time, now time.Time) int {
+	if dailyStreak < 0 {
+		dailyStreak = 0
+	}
+	if dailyStreak == 0 || lastStreakDate == nil {
+		return dailyStreak
+	}
+	_, dayEnd := lagosDayBounds(now)
+	yesterdayStart := dayEnd.AddDate(0, 0, -2)
+	if lastStreakDate.Before(yesterdayStart) {
+		return 0
+	}
+	return dailyStreak
+}
+
+// resolveSessionElapsedSeconds uses the attempt start recorded at begin time so the
+// client cannot choose its own speed bonus.
+func resolveSessionElapsedSeconds(record *models.OngoingQuiz, now time.Time, fallback int) int {
+	seconds := fallback
+	var startedAt *time.Time
+	if record != nil {
+		startedAt = record.StartedAt
+		if startedAt == nil && record.QuizAttempt != nil {
+			startedAt = record.QuizAttempt.StartedAt
+		}
+	}
+	if startedAt != nil {
+		seconds = int(math.Round(now.Sub(*startedAt).Seconds()))
+	}
+	if seconds < 1 {
+		seconds = 1
+	}
+	if record != nil && record.TotalTime != nil && *record.TotalTime > 0 {
+		// TotalTime is stored in minutes.
+		limitSeconds := *record.TotalTime * 60
+		if seconds > limitSeconds {
+			seconds = limitSeconds
+		}
+	}
+	return seconds
+}
+
+// resolveStreakModalForSubmit decides A2 (first counted quiz today), B (the first
+// later quiz at least two hours after it), or none.
+func resolveStreakModalForSubmit(db *gorm.DB, userID int, now time.Time, transition dailyStreakTransition, quit bool, attempted int) string {
+	if quit || attempted <= 0 || transition.currentDays <= 0 {
+		return ""
+	}
+	if transition.incrementedToday {
+		return "A2"
+	}
+
+	dayStart, dayEnd := lagosDayBounds(now)
+	firstCompletedAt, ok := firstQualifiedSessionCompletedAt(db, userID, dayStart, dayEnd)
+	if !ok {
+		firstCompletedAt = time.Time{}
+	}
+
+	laterCount := int64(0)
+	if ok {
+		threshold := firstCompletedAt.Add(streakComebackWindow)
+		if !now.Before(threshold) {
+			count, err := countQualifiedSessionsBetween(db, userID, threshold, dayEnd)
+			if err != nil {
+				log.Printf("[StreakModal] failed to count later quiz sessions (user=%d): %v", userID, err)
+				return ""
+			}
+			laterCount = count
+		}
+	}
+
+	return decideStreakModal(now, transition, quit, attempted, firstCompletedAt, ok, laterCount)
+}
+
+// decideStreakModal is the pure A2/B policy, kept separate from the queries so
+// the rules are unit-testable without a database.
+func decideStreakModal(now time.Time, transition dailyStreakTransition, quit bool, attempted int, firstCompletedAt time.Time, hasFirstCompleted bool, laterSessionCount int64) string {
+	if quit || attempted <= 0 || transition.currentDays <= 0 {
+		return ""
+	}
+	if transition.incrementedToday {
+		return "A2"
+	}
+	if !hasFirstCompleted {
+		return ""
+	}
+	if now.Before(firstCompletedAt.Add(streakComebackWindow)) {
+		return ""
+	}
+	if laterSessionCount > 0 {
+		return ""
+	}
+	return "B"
+}
+
+func countQualifiedSessionsBetween(db *gorm.DB, userID int, from, to time.Time) (int64, error) {
+	type countRow struct {
+		Count int64 `gorm:"column:count"`
+	}
+	var row countRow
+	if err := db.Model(&models.OngoingQuiz{}).
+		Select("COUNT(*) AS count").
+		Where(`"userId" = ? AND "isCompleted" = ? AND "completedAt" >= ? AND "completedAt" < ? AND "attemptedAnswers" > 0`, userID, true, from, to).
+		Scan(&row).Error; err != nil {
+		return 0, err
+	}
+	return row.Count, nil
+}
+
+func firstQualifiedSessionCompletedAt(db *gorm.DB, userID int, dayStart, dayEnd time.Time) (time.Time, bool) {
+	type row struct {
+		CompletedAt *time.Time `gorm:"column:completedAt"`
+	}
+	var result row
+	err := db.Model(&models.OngoingQuiz{}).
+		Select(`"completedAt"`).
+		Where(`"userId" = ? AND "isCompleted" = ? AND "completedAt" >= ? AND "completedAt" < ? AND "attemptedAnswers" > 0`, userID, true, dayStart, dayEnd).
+		Order(`"completedAt" ASC`).
+		Limit(1).
+		Scan(&result).Error
+	if err != nil || result.CompletedAt == nil {
+		return time.Time{}, false
+	}
+	return *result.CompletedAt, true
+}
+
+// resolveStreakModalForReplay recomputes the same decision deterministically from
+// completed session timestamps, so a retried finalize returns the original modal.
+func resolveStreakModalForReplay(db *gorm.DB, userID int, record *models.OngoingQuiz, current int) string {
+	if record == nil || record.CompletedAt == nil || current <= 0 {
+		return ""
+	}
+	attempted := 0
+	if record.AttemptedAnswers != nil {
+		attempted = *record.AttemptedAnswers
+	}
+	if attempted <= 0 {
+		return ""
+	}
+
+	type row struct {
+		ID          string     `gorm:"column:id"`
+		CompletedAt *time.Time `gorm:"column:completedAt"`
+	}
+	dayStart, dayEnd := lagosDayBounds(*record.CompletedAt)
+	var first row
+	if err := db.Model(&models.OngoingQuiz{}).
+		Select(`"id", "completedAt"`).
+		Where(`"userId" = ? AND "isCompleted" = ? AND "completedAt" >= ? AND "completedAt" < ? AND "attemptedAnswers" > 0`, userID, true, dayStart, dayEnd).
+		Order(`"completedAt" ASC`).
+		Limit(1).
+		Scan(&first).Error; err != nil || first.ID == "" || first.CompletedAt == nil {
+		return ""
+	}
+	if first.ID == record.ID {
+		return "A2"
+	}
+
+	threshold := first.CompletedAt.Add(streakComebackWindow)
+	if record.CompletedAt.Before(threshold) {
+		return ""
+	}
+	var comeback row
+	if err := db.Model(&models.OngoingQuiz{}).
+		Select(`"id", "completedAt"`).
+		Where(`"userId" = ? AND "isCompleted" = ? AND "completedAt" >= ? AND "completedAt" < ? AND "attemptedAnswers" > 0`, userID, true, threshold, dayEnd).
+		Order(`"completedAt" ASC`).
+		Limit(1).
+		Scan(&comeback).Error; err != nil {
+		return ""
+	}
+	if comeback.ID == record.ID {
+		return "B"
+	}
+	return ""
+}
+
+// replayFinalizedSession returns the stored outcome of an already-completed session
+// without grading, re-crediting, or re-saving anything.
+func (s *QuizSessionV2Service) replayFinalizedSession(
+	req models.FinalizeSessionV2Request,
+	lookup *activeSessionLookup,
+) (*models.FinalizeSessionV2Result, error) {
+	record := lookup.record
+	user, err := s.loadUser(req.UserID)
+	if err != nil {
+		return nil, err
+	}
+	now, err := lagosNow()
+	if err != nil {
+		return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to resolve timezone")
+	}
+
+	attempted := 0
+	if record.AttemptedAnswers != nil {
+		attempted = *record.AttemptedAnswers
+	}
+	correct := 0
+	if record.CorrectAnswers != nil {
+		correct = *record.CorrectAnswers
+	}
+	accuracy := 0
+	if record.AccuracyPercent != nil {
+		accuracy = *record.AccuracyPercent
+	}
+	baseEarning := 0
+	if record.BaseScore != nil {
+		baseEarning = *record.BaseScore
+	}
+	accuracyGain := 0
+	if record.AccuracyBonus != nil {
+		accuracyGain = *record.AccuracyBonus
+	}
+	speedGain := 0
+	if record.SpeedBonus != nil {
+		speedGain = *record.SpeedBonus
+	}
+	streakBonus := 0
+	if record.StreakMultiplier != nil {
+		streakBonus = *record.StreakMultiplier
+	}
+	adBonuses := 0
+	if record.AdBonuses != nil {
+		adBonuses = *record.AdBonuses
+	}
+	quizTimeSeconds := 0
+	if record.QuizTimeSeconds != nil {
+		quizTimeSeconds = *record.QuizTimeSeconds
+	} else if record.QuizTime != nil {
+		if parsed, parseErr := strconv.Atoi(strings.TrimSpace(*record.QuizTime)); parseErr == nil {
+			quizTimeSeconds = parsed
+		}
+	}
+
+	totalQuestions := record.TotalQuestions
+	if totalQuestions <= 0 {
+		totalQuestions = attempted
+	}
+	totalPoints := record.TotalEarning
+	amountInNaira := math.Round(float64(totalPoints)/float64(getPointsToNairaRate())*100) / 100
+	if record.TotalEarninginNaira != nil {
+		amountInNaira = math.Round(*record.TotalEarninginNaira*100) / 100
+	}
+	submittedAt := now
+	if record.CompletedAt != nil {
+		submittedAt = *record.CompletedAt
+	}
+
+	currentStreak := effectiveStreakDays(user.DailyStreak, user.LastStreakDate, now)
+	previousStreak := currentStreak
+	if currentStreak > 0 {
+		previousStreak = currentStreak - 1
+	}
+	streakModal := resolveStreakModalForReplay(utils.DB, req.UserID, record, currentStreak)
+	streakMessage := "Streak saved! You completed a test just in time"
+	if currentStreak == 3 || currentStreak == 7 || currentStreak == 14 || currentStreak == 30 {
+		streakMessage = fmt.Sprintf("%d-day streak! Bonus applied.", currentStreak)
+	}
+
+	responses := make([]map[string]interface{}, 0)
+	for _, answer := range parseStoredSessionAnswers(record.Answers) {
+		quizID := strings.TrimSpace(answer.QuizID)
+		selected := strings.TrimSpace(answer.SelectedAnswer)
+		if quizID == "" || selected == "" {
+			continue
+		}
+		responses = append(responses, map[string]interface{}{
+			"questionId":     quizID,
+			"quizId":         quizID,
+			"selectedAnswer": selected,
+			"isCorrect":      answer.IsCorrect,
+			"earning":        0,
+		})
+	}
+
+	result := map[string]interface{}{
+		"sessionId":        record.ID,
+		"score":            correct,
+		"totalQuestions":   totalQuestions,
+		"correctAnswers":   correct,
+		"attemptedAnswers": attempted,
+		"baseEarning":      baseEarning,
+		"totalPoints":      totalPoints,
+		"amountInNaira":    amountInNaira,
+		"rewardType":       req.RewardType,
+		"accuracyPercent":  accuracy,
+		"quizTimeSeconds":  quizTimeSeconds,
+		"submittedAt":      isoTime(submittedAt),
+		"streakModal":      streakModal,
+		"bonuses": map[string]interface{}{
+			"accuracy": map[string]interface{}{"points": accuracyGain},
+			"speed":    map[string]interface{}{"points": speedGain},
+			"streak":   map[string]interface{}{"days": currentStreak, "points": streakBonus},
+			"ads":      map[string]interface{}{"points": adBonuses},
+		},
+	}
+
+	return &models.FinalizeSessionV2Result{
+		Result:    result,
+		Responses: responses,
+		Streak: map[string]interface{}{
+			"current":          currentStreak,
+			"previous":         previousStreak,
+			"incrementedToday": false,
+			"bonusPoints":      streakBonus,
+			"flameIcon":        true,
+			"message":          streakMessage,
+			"streakModal":      streakModal,
+			"todayDate":        lagosDateKey(now),
+		},
+		Session: models.SessionV2Summary{
+			ID:     record.ID,
+			Status: "completed",
+		},
+		Submitted: true,
+	}, nil
 }
 
 type referralFirstTestNotification struct {

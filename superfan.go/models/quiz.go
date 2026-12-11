@@ -94,6 +94,7 @@ type QuizAnswer struct {
 
 type QuizSubmission struct {
 	ID            bson.ObjectID `json:"id,omitempty" bson:"_id,omitempty"`
+	SessionID     string        `json:"sessionId,omitempty" bson:"sessionId,omitempty"`
 	UserID        string        `json:"userId" bson:"userId"`
 	Score         int           `json:"score" bson:"score"`
 	Subject       string        `bson:"subject" json:"subject"`
@@ -114,6 +115,7 @@ type QuizAnswerRequest struct {
 
 type SubmitQuizRequest struct {
 	UserID     string              `json:"userId"`
+	SessionID  string              `json:"sessionId,omitempty"`
 	QuizTime   string              `json:"quizTime" bson:"quizTime"`
 	RewardType string              `json:"rewardType" bson:"rewardType"`
 	Responses  []QuizAnswerRequest `json:"responses"`

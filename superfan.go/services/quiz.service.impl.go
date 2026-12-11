@@ -1243,6 +1243,7 @@ func (u *QuizServiceImpl) SubmitQuiz(
 
 	submission := models.QuizSubmission{
 		ID:            bson.NewObjectID(),
+		SessionID:     request.SessionID,
 		UserID:        userID,
 		Subject:       subject,
 		Score:         totalScore,
@@ -1254,13 +1255,21 @@ func (u *QuizServiceImpl) SubmitQuiz(
 		SubmittedAt:   time.Now(),
 	}
 
-	_, err := u.quizSubmissionCollection.InsertOne(
-		u.ctx,
-		submission,
-	)
-
-	if err != nil {
-		return nil, err
+	if request.SessionID != "" {
+		// One submission document per quiz session so a retried finalize cannot save twice.
+		_, err := u.quizSubmissionCollection.UpdateOne(
+			u.ctx,
+			bson.M{"sessionId": request.SessionID},
+			bson.M{"$setOnInsert": submission},
+			options.UpdateOne().SetUpsert(true),
+		)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := u.quizSubmissionCollection.InsertOne(u.ctx, submission); err != nil {
+			return nil, err
+		}
 	}
 
 	return map[string]interface{}{
