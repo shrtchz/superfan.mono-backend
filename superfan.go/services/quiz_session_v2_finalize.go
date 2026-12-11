@@ -550,8 +550,9 @@ func updateDailyStreak(userID int, now time.Time) (dailyStreakTransition, error)
 	if err := utils.DB.Model(&models.User{}).
 		Where("id = ?", userID).
 		Updates(map[string]interface{}{
-			"dailyStreak":    transition.currentDays,
-			"lastStreakDate": now,
+			"dailyStreak":         transition.currentDays,
+			"lastStreakDate":      now,
+			"lastStreakWelcomeAt": now,
 		}).Error; err != nil {
 		return dailyStreakTransition{}, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to update daily streak")
 	}

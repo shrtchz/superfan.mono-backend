@@ -1535,17 +1535,58 @@ async getCard(userId: number): Promise<any> {
     return user;
   }
 
+  private isSameLagosDay(left: Date, right: Date): boolean {
+    const formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Lagos',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    return formatter.format(left) === formatter.format(right);
+  }
+
   async getUserStreak(userId: number): Promise<any> {
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { dailyStreak: true, lastStreakDate: true },
+      select: {
+        dailyStreak: true,
+        lastStreakDate: true,
+        lastStreakWelcomeAt: true,
+      },
     });
 
     if (!user) {
       throw new NotFoundException('User not found');
     }
 
-    return user
+    const welcomeSeenToday = Boolean(
+      user.lastStreakWelcomeAt &&
+        this.isSameLagosDay(user.lastStreakWelcomeAt, new Date()),
+    );
+
+    return {
+      dailyStreak: user.dailyStreak,
+      lastStreakDate: user.lastStreakDate,
+      lastStreakWelcomeAt: user.lastStreakWelcomeAt,
+      welcomeSeenToday,
+    };
+  }
+
+  async markStreakWelcomeSeen(userId: number): Promise<any> {
+    if (!Number.isFinite(userId) || userId <= 0) {
+      throw new BadRequestException('Invalid user id');
+    }
+    const now = new Date();
+    const updated = await prisma.user.update({
+      where: { id: userId },
+      data: { lastStreakWelcomeAt: now },
+      select: { lastStreakWelcomeAt: true },
+    });
+
+    return {
+      welcomeSeenToday: true,
+      lastStreakWelcomeAt: updated.lastStreakWelcomeAt,
+    };
   }
 
   async getUserBadge(userId: number) {
