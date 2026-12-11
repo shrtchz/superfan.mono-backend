@@ -23,8 +23,9 @@ type User struct {
 	QuestionPreference *string    `gorm:"column:questionPreference" json:"questionPreference"`
 	TimePreference     *string    `gorm:"column:timePreference" json:"timePreference"`
 	SubmissionMode     *string    `gorm:"column:submissionMode" json:"submissionMode"`
-	DailyStreak        int        `gorm:"column:dailyStreak" json:"dailyStreak"`
-	LastStreakDate     *time.Time `gorm:"column:lastStreakDate" json:"lastStreakDate"`
+	DailyStreak         int        `gorm:"column:dailyStreak" json:"dailyStreak"`
+	LastStreakDate      *time.Time `gorm:"column:lastStreakDate" json:"lastStreakDate"`
+	LastStreakWelcomeAt *time.Time `gorm:"column:lastStreakWelcomeAt" json:"lastStreakWelcomeAt"`
 	KycStatus          *string    `gorm:"column:kyc_status;default:UNVERIFIED" json:"kyc_status"`
 	KycTier            *string    `gorm:"column:kyc_tier;default:TIER_0" json:"kyc_tier"`
 	DiditSessionID     *string    `gorm:"column:didit_session_id" json:"didit_session_id"`

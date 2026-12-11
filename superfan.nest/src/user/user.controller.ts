@@ -400,6 +400,12 @@ export class UserController {
     return this.userService.getUserStreak(userId);
   }
 
+  @Post('/streak-welcome-seen')
+  @HttpCode(HttpStatus.OK)
+  markStreakWelcomeSeen(@Req() req: any): Promise<any> {
+    return this.userService.markStreakWelcomeSeen(Number(req.user?.id));
+  }
+
   @Get('/tier-statistics')
   getUserTierStatistics(@Req() req: any): Promise<any> {
     return this.userService.getUserTierStatistics(Number(req.user?.id));

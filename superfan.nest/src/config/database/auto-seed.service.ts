@@ -198,6 +198,7 @@ export class AutoSeedService implements OnApplicationBootstrap {
         "lifetime_points" INTEGER NOT NULL DEFAULT 0,
         "dailyStreak" INTEGER NOT NULL DEFAULT 0,
         "lastStreakDate" TIMESTAMP(3),
+        "lastStreakWelcomeAt" TIMESTAMP(3),
         "questionPreference" "QuestionPreference",
         "timePreference" "TimePreference",
         "submissionMode" TEXT DEFAULT 'interval',

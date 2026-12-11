@@ -76,6 +76,7 @@ model User {
   lifetimePoints          Int                      @default(0) @map("lifetime_points")
   dailyStreak             Int                      @default(0)
   lastStreakDate          DateTime? // last date a streak was counted
+  lastStreakWelcomeAt     DateTime? // last date A1 welcome modal was shown/seen
   questionPreference      QuestionPreference?
   timePreference          TimePreference?
   submissionMode          String?                 @default("interval")
