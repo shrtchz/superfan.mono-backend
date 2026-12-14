@@ -9,6 +9,7 @@ import {
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { authenticateSocketClient } from '../common/utils/ws-auth.util';
+import type { AccountBannedPayload } from '../common/auth/account-ban';
 
 const SOCKET_CORS_ORIGINS = [
   'http://localhost:9050',
@@ -66,6 +67,62 @@ export class NotificationGateway
   sendNotificationToUser(userId: number | string, notification: any) {
     if (!this.server) return;
     this.server.to(`notif-user-${userId}`).emit('notification', notification);
+  }
+
+  /**
+   * Immediately push an account-banned event to every live socket belonging to
+   * the user and close those sockets. The short delay after emit lets the
+   * Socket.IO write flush before the transport closes.
+   */
+  kickUserForBan(
+    userId: number | string,
+    payload: Record<string, unknown> | AccountBannedPayload,
+  ): number {
+    if (!this.server) return 0;
+
+    const targetId = String(userId);
+    const sockets = new Set<Socket>();
+
+    for (const socket of this.server.sockets?.sockets?.values?.() ?? []) {
+      if (
+        socket.data?.userId != null &&
+        String(socket.data.userId) === targetId
+      ) {
+        sockets.add(socket);
+      }
+    }
+
+    const roomNames = [
+      `notif-user-${targetId}`,
+      `user_${targetId}`,
+      `user-${targetId}`,
+    ];
+    for (const roomName of roomNames) {
+      const room = this.server.sockets?.adapter?.rooms?.get(roomName);
+      if (!room) continue;
+      for (const socketId of room) {
+        const socket = this.server.sockets.sockets.get(socketId);
+        if (socket) sockets.add(socket);
+      }
+    }
+
+    for (const socket of sockets) {
+      try {
+        socket.emit('account:banned', payload);
+      } catch {
+        // socket may already be closing
+      }
+      setTimeout(() => {
+        try {
+          if (socket.connected) socket.disconnect(true);
+        } catch {
+          // already disconnected
+        }
+      }, 150);
+    }
+
+    this.clients.delete(targetId);
+    return sockets.size;
   }
 
   sendVersusEvent(userIds: (number | string)[], event: string, payload: any) {

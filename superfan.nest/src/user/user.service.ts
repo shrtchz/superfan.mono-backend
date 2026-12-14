@@ -16,6 +16,10 @@ import { Prisma, TestLevel, User } from '@prisma/client';
 import * as argon from 'argon2';
 import { PostHog } from 'posthog-node';
 import { ClerkService } from '../common/clerk/clerk.service';
+import {
+  accountBannedException,
+  buildAccountBannedPayload,
+} from '../common/auth/account-ban';
 import { generateReferralCode } from '../common/shared/lib';
 import { PointsConversionUtil } from '../common/utils/points-conversion.util';
 import { ExchangeRateService } from '../common/services/exchange-rate.service';
@@ -677,6 +681,10 @@ export class UserService {
         }
       }
 
+      if (user.isBanned) {
+        throw accountBannedException((user as any).banReason);
+      }
+
       const clerkImageUrl =
         typeof clerkUser.imageUrl === 'string' ? clerkUser.imageUrl.trim() : '';
 
@@ -1290,9 +1298,7 @@ export class UserService {
     });
 
     if (user?.isBanned) {
-      throw new ForbiddenException(
-        'Your account has been banned. Contact support.',
-      );
+      throw accountBannedException(user.banReason);
     }
 
     const authResult = user
@@ -3667,6 +3673,8 @@ async sweepExpiredSubscriptions(): Promise<number> {
           firstName: true,
           lastName: true,
           username: true,
+          email: true,
+          clerkUserId: true,
         },
       });
 
@@ -3691,12 +3699,40 @@ async sweepExpiredSubscriptions(): Promise<number> {
         },
       });
 
+      // Push the ban to every live socket first so the client can log out
+      // immediately, without waiting on external Clerk/email/history calls.
+      this.notificationService.kickUserForBan(
+        id,
+        buildAccountBannedPayload(banReason),
+      );
+      try {
+        this.presenceGateway.setUserOffline(id);
+      } catch {
+        // presence broadcast is non-fatal
+      }
+
+      // Invalidate all Clerk sessions so no refresh/new token can keep the
+      // account alive after the existing socket is closed.
+      const revokeSessionsPromise = this.clerkService
+        .revokeAllSessionsForUser({
+          clerkUserId: existingUser.clerkUserId,
+          email: existingUser.email,
+        })
+        .catch((error) => {
+          this.logger.warn(
+            `Failed to revoke Clerk sessions for banned user ${id}: ${
+              error instanceof Error ? error.message : error
+            }`,
+          );
+          return 0;
+        });
+
       this.notificationService
         .accountBanned(id, banReason)
         .catch(() => undefined);
 
       // 4. Create history (you can also include creator name if needed)
-      await this.taskService.createClientHistory({
+      const historyPromise = this.taskService.createClientHistory({
         userId: id,
         creatorId,
         type: 'REPORT',
@@ -3704,6 +3740,14 @@ async sweepExpiredSubscriptions(): Promise<number> {
         description: `${banReason}`,
         submittedBy: 'ADMIN',
       });
+
+      await Promise.all([
+        historyPromise,
+        Promise.race([
+          revokeSessionsPromise,
+          new Promise<void>((resolve) => setTimeout(resolve, 5000)),
+        ]),
+      ]);
 
       return {
         message: 'Client banned successfully',

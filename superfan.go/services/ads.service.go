@@ -538,17 +538,26 @@ func ResolvePlacementConfig(placementInput string) PlacementFormatRule {
 }
 
 func (s *adsServiceImpl) GetAllPlacements(ctx context.Context) ([]PlacementFormatRule, error) {
-	return []PlacementFormatRule{
+	placements := []PlacementFormatRule{
 		ResolvePlacementConfig(string(models.PlacementQuizAdQ1)),
 		ResolvePlacementConfig(string(models.PlacementMidQuizAd)),
 		ResolvePlacementConfig(string(models.PlacementPostQuizAd)),
 		ResolvePlacementConfig(string(models.PlacementPreQuizAd)),
 		ResolvePlacementConfig(string(models.PlacementSponsoredQuestions)),
-	}, nil
+	}
+	for i := range placements {
+		if placements[i].PointsAwardActive {
+			placements[i].PointsAwardAmount = s.getAdsPointsToNairaRate(ctx)
+		}
+	}
+	return placements, nil
 }
 
 func (s *adsServiceImpl) EstimateAdCost(ctx context.Context, req *EstimateAdCostRequest) (*EstimateAdCostResponse, error) {
 	rule := ResolvePlacementConfig(req.PlacementType)
+	if rule.PointsAwardActive {
+		rule.PointsAwardAmount = s.getAdsPointsToNairaRate(ctx)
+	}
 
 	days := req.Days
 	if req.RunContinuously {
@@ -781,9 +790,6 @@ func (s *adsServiceImpl) AwardMidQuizAdReward(ctx context.Context, req *AwardAdR
 
 	// 4. Award points based on the admin-configured ads point rate, converted to Naira in the Savings Wallet.
 	adsConversionRate := s.getAdsPointsToNairaRate(ctx)
-	if adsConversionRate <= 0 {
-		adsConversionRate = 200
-	}
 	rewardPoints := adsConversionRate
 	rewardNaira := math.Round((float64(rewardPoints)/float64(adsConversionRate))*100) / 100
 	var newBalance float64
@@ -2491,9 +2497,6 @@ func (s *adsServiceImpl) GetPlacementEligibility(ctx context.Context, userId int
 		if selectedCandidate.placement.SkipAfterSec > 0 {
 			skipAfterSec = selectedCandidate.placement.SkipAfterSec
 		}
-		if selectedCandidate.placement.PointsAwardAmount > 0 {
-			pointsAwardAmount = selectedCandidate.placement.PointsAwardAmount
-		}
 		pointsAwardActive = selectedCandidate.placement.PointsAwardActive || rule.PointsAwardActive
 		if strings.TrimSpace(selectedCandidate.placement.PricingModel) != "" {
 			pricingModel = selectedCandidate.placement.PricingModel
@@ -2509,6 +2512,10 @@ func (s *adsServiceImpl) GetPlacementEligibility(ctx context.Context, userId int
 		}
 	} else if camp.PricingModel != nil && strings.TrimSpace(*camp.PricingModel) != "" {
 		pricingModel = *camp.PricingModel
+	}
+
+	if pointsAwardActive {
+		pointsAwardAmount = s.getAdsPointsToNairaRate(ctx)
 	}
 
 	if createdAt.IsZero() {
