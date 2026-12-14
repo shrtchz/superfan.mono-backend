@@ -1,5 +1,6 @@
 import { verifyToken } from '@clerk/backend';
 import { Socket } from 'socket.io';
+import { buildAccountBannedPayload } from '../auth/account-ban';
 import { prisma } from '../../prisma/prisma';
 
 export interface AuthenticatedSocketUser {
@@ -58,9 +59,39 @@ export function extractSocketToken(client: Socket): string | null {
   );
 }
 
+function rejectBannedSocket(
+  client: Socket,
+  banReason?: string | null,
+): null {
+  if (!client.data?.bannedNotified) {
+    client.data = {
+      ...(client.data ?? {}),
+      bannedNotified: true,
+      isBanned: true,
+    };
+    try {
+      client.emit('account:banned', buildAccountBannedPayload(banReason));
+    } catch {
+      // socket may already be closing
+    }
+    setTimeout(() => {
+      try {
+        if (client.connected) client.disconnect(true);
+      } catch {
+        // already disconnected
+      }
+    }, 150);
+  }
+  return null;
+}
+
 export async function authenticateSocketClient(
   client: Socket,
 ): Promise<AuthenticatedSocketUser | null> {
+  if (client.data?.isBanned) {
+    return rejectBannedSocket(client);
+  }
+
   const token = extractSocketToken(client);
   if (
     !token ||
@@ -80,21 +111,25 @@ export async function authenticateSocketClient(
 
     let user = await prisma.user.findUnique({
       where: { clerkUserId: payload.sub },
-      select: { id: true, roleName: true },
+      select: { id: true, roleName: true, isBanned: true, banReason: true },
     });
 
     if (!user && typeof payload.email === 'string') {
       user = await prisma.user.findUnique({
         where: { email: payload.email },
-        select: { id: true, roleName: true },
+        select: { id: true, roleName: true, isBanned: true, banReason: true },
       });
     }
 
     if (!user) return null;
 
+    if (user.isBanned) {
+      return rejectBannedSocket(client, user.banReason);
+    }
+
     client.data.userId = user.id;
     client.data.roleName = user.roleName;
-    return user;
+    return { id: user.id, roleName: user.roleName };
   } catch {
     return null;
   }

@@ -129,6 +129,68 @@ export class ClerkService implements OnModuleInit {
   }
 
   /**
+   * Revoke every active Clerk session for a user (by Clerk user id, falling
+   * back to email lookup for legacy rows). Used when an admin bans an account
+   * so existing browser sessions can no longer mint fresh session tokens.
+   */
+  async revokeAllSessionsForUser(params: {
+    clerkUserId?: string | null;
+    email?: string | null;
+  }): Promise<number> {
+    if (!this.client) return 0;
+
+    let clerkUserId = String(params.clerkUserId || '').trim();
+    if (!clerkUserId) {
+      const email = String(params.email || '').trim();
+      if (!email) return 0;
+      const clerkUser = await this.findByEmail(email).catch(() => null);
+      clerkUserId = clerkUser?.id ?? '';
+    }
+    if (!clerkUserId) return 0;
+
+    const terminalStatuses = new Set([
+      'ended',
+      'removed',
+      'abandoned',
+      'expired',
+      'revoked',
+    ]);
+    let revokedCount = 0;
+
+    // Re-query page 0 each round: revoked sessions drop out of the active set,
+    // so this drains all remaining sessions without skipping any.
+    for (let round = 0; round < 10; round += 1) {
+      const response = await this.client.sessions.getSessionList({
+        userId: clerkUserId,
+        limit: 100,
+        offset: 0,
+      });
+      const sessions = (response?.data ?? []).filter(
+        (session) =>
+          !terminalStatuses.has(String(session.status || '').toLowerCase()),
+      );
+      if (sessions.length === 0) break;
+
+      let revokedThisRound = 0;
+      for (const session of sessions) {
+        try {
+          await this.client.sessions.revokeSession(session.id);
+          revokedThisRound += 1;
+          revokedCount += 1;
+        } catch (error) {
+          console.warn(
+            `[ClerkService] Failed to revoke session ${session.id} for ${clerkUserId}:`,
+            error,
+          );
+        }
+      }
+      if (revokedThisRound === 0) break;
+    }
+
+    return revokedCount;
+  }
+
+  /**
    * Create a Clerk user for a legacy Postgres account verified by local password.
    * On conflict, resolve the existing Clerk user instead of failing open.
    */

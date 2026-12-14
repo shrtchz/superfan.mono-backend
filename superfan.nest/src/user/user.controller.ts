@@ -88,6 +88,14 @@ export class UserController {
     return successResponse('User profile retrieved successfully', req.user);
   }
 
+  @Get('session-status')
+  getSessionStatus(@Req() req: any) {
+    return successResponse('Session active', {
+      id: req.user.id,
+      active: !req.user.isBanned,
+    });
+  }
+
   @Public()
   @Post('/auth/signup')
   @HttpCode(HttpStatus.OK)

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../prisma/prisma';
 import { NotificationGateway } from './notification.gateway';
+import type { AccountBannedPayload } from '../common/auth/account-ban';
 
 /**
  * Central catalogue of backend notification triggers.
@@ -198,6 +199,13 @@ export class NotificationService {
     amount?: number,
   ) {
     return this.createNotification(userId, title, message, type, createdAt, amount);
+  }
+
+  kickUserForBan(
+    userId: number | string,
+    payload: Record<string, unknown> | AccountBannedPayload,
+  ) {
+    return this.gateway.kickUserForBan(userId, payload);
   }
 
   async referralSignupBonus(referrerId: number, refereeUsername: string) {

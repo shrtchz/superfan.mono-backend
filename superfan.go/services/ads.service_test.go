@@ -14,6 +14,7 @@ import (
 )
 
 func TestAdsService_PricingAndEstimation(t *testing.T) {
+	t.Setenv("ADS_POINTS_TO_NAIRA_RATE", "200")
 	svc := services.NewAdsService(nil)
 	ctx := context.Background()
 
@@ -87,6 +88,41 @@ func TestAdsService_PricingAndEstimation(t *testing.T) {
 	}
 	if len(placements) != 5 {
 		t.Errorf("expected 5 placements in catalog, got %d", len(placements))
+	}
+}
+
+func TestAdsService_UsesConfiguredAdsRateForRewardPoints(t *testing.T) {
+	t.Setenv("ADS_POINTS_TO_NAIRA_RATE", "500")
+	svc := services.NewAdsService(nil)
+	ctx := context.Background()
+
+	placements, err := svc.GetAllPlacements(ctx)
+	if err != nil {
+		t.Fatalf("GetAllPlacements failed: %v", err)
+	}
+	foundMidQuiz := false
+	for _, placement := range placements {
+		if placement.PlacementType == models.PlacementMidQuizAd {
+			foundMidQuiz = true
+			if placement.PointsAwardAmount != 500 {
+				t.Fatalf("expected configured 500 PTS per ad, got %d", placement.PointsAwardAmount)
+			}
+			break
+		}
+	}
+	if !foundMidQuiz {
+		t.Fatal("mid-quiz ad placement not found")
+	}
+
+	estimate, err := svc.EstimateAdCost(ctx, &services.EstimateAdCostRequest{
+		PlacementType: "MID_QUIZ_AD",
+		Days:          1,
+	})
+	if err != nil {
+		t.Fatalf("EstimateAdCost failed for MID_QUIZ_AD: %v", err)
+	}
+	if estimate.FormatRules.PointsAwardAmount != 500 {
+		t.Fatalf("expected estimate to report configured 500 PTS, got %d", estimate.FormatRules.PointsAwardAmount)
 	}
 }
 

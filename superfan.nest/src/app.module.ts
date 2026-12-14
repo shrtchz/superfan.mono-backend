@@ -28,6 +28,7 @@ import { NotificationModule } from './notification/notification.module';
 import { PermissionModule } from './permission/permission.module';
 import { QuizModule } from './quiz/quiz.module';
 import { QuotesModule } from './quote/quote.module';
+import { TaglineModule } from './tagline/tagline.module';
 import { ResetModule } from './reset/reset.module';
 import { TaskModule } from './tasks/tasks.module';
 import { UserModule } from './user/user.module';
@@ -81,6 +82,7 @@ import { VersusModule } from './versus/versus.module';
     WalletModule,
     CronJobModule,
     QuotesModule,
+    TaglineModule,
     ImageModule,
     UserModule,
     NotificationModule,
