@@ -387,6 +387,15 @@ model Quote {
   updatedAt DateTime @updatedAt
 }
 
+model Tagline {
+  id                Int      @id @default(autoincrement())
+  text              String
+  updatedById       Int?
+  updatedByUsername String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
 model Referral {
   id                Int            @id @default(autoincrement())
   referrerId        Int
@@ -1169,6 +1178,7 @@ enum ActivityType {
   subadmin_registered
   credit
   debit
+  tagline_updated
 }
 
 enum ActivityStatus {

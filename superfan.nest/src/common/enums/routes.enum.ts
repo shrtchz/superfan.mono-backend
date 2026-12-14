@@ -5,6 +5,7 @@ export enum ApiRoutes {
     ADMIN = 'api/v1/admin',
     TASK = 'api/v1/task',
     QUOTES = 'api/v1/quotes',
+    TAGLINE = 'api/v1/tagline',
     ANALYTICS = 'api/v1/analytics',
     IMAGE = 'api/v1/image',
     QUIZ = 'api/v1/quiz',
