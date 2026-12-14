@@ -1,4 +1,5 @@
 import { verifyToken } from '@clerk/backend';
+import { timingSafeEqual } from 'crypto';
 import {
   BadRequestException,
   ForbiddenException,
@@ -55,11 +56,67 @@ type SyncUserMetadata = {
   ip_address?: string;
   location?: string;
   userAgent?: string;
+  email?: string;
 };
 
 @Injectable()
 export class UserService {
   private readonly logger = new Logger(UserService.name);
+  private static readonly MAX_VERIFICATION_ATTEMPTS = 5;
+  private static readonly VERIFICATION_ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
+  private readonly verificationAttempts = new Map<
+    string,
+    { count: number; windowStart: number }
+  >();
+
+  private clearVerificationAttempts(email: string) {
+    this.verificationAttempts.delete(String(email || '').trim().toLowerCase());
+  }
+
+  private assertVerificationAttemptsAllowed(email: string) {
+    const key = String(email || '').trim().toLowerCase();
+    const entry = this.verificationAttempts.get(key);
+    if (!entry) return;
+    if (
+      Date.now() - entry.windowStart >
+      UserService.VERIFICATION_ATTEMPT_WINDOW_MS
+    ) {
+      this.verificationAttempts.delete(key);
+      return;
+    }
+    if (entry.count >= UserService.MAX_VERIFICATION_ATTEMPTS) {
+      throw new HttpException(
+        {
+          statusCode: 429,
+          error: 'Too Many Requests',
+          message:
+            'Too many invalid verification attempts. Please try again later.',
+        },
+        429,
+      );
+    }
+  }
+
+  private recordFailedVerificationAttempt(email: string) {
+    const key = String(email || '').trim().toLowerCase();
+    const now = Date.now();
+    const existing = this.verificationAttempts.get(key);
+    if (
+      !existing ||
+      now - existing.windowStart > UserService.VERIFICATION_ATTEMPT_WINDOW_MS
+    ) {
+      this.verificationAttempts.set(key, { count: 1, windowStart: now });
+      return;
+    }
+    existing.count += 1;
+    if (this.verificationAttempts.size > 1000) {
+      for (const [entryKey, entry] of this.verificationAttempts) {
+        if (now - entry.windowStart > UserService.VERIFICATION_ATTEMPT_WINDOW_MS) {
+          this.verificationAttempts.delete(entryKey);
+        }
+      }
+    }
+  }
 
   constructor(
     private mail: MailService,
@@ -267,13 +324,24 @@ export class UserService {
         throw new ForbiddenException('User not found');
       }
 
-      if (user.verificationCode !== dto.verificationCode) {
+      this.assertVerificationAttemptsAllowed(normalizedEmail);
+
+      const storedCode = String(user.verificationCode || '');
+      const providedCode = String(dto.verificationCode || '');
+      const codeMatches =
+        storedCode.length > 0 &&
+        storedCode.length === providedCode.length &&
+        timingSafeEqual(Buffer.from(storedCode), Buffer.from(providedCode));
+      if (!codeMatches) {
+        this.recordFailedVerificationAttempt(normalizedEmail);
         throw new ForbiddenException('Invalid verification code');
       }
 
       if (!user.verificationCodeExpiry || user.verificationCodeExpiry <= new Date()) {
         throw new ForbiddenException('Verification code has expired');
       }
+
+      this.clearVerificationAttempts(normalizedEmail);
 
       await prisma.user.update({
         where: { id: user.id },
@@ -305,14 +373,47 @@ export class UserService {
           (address) =>
             String(address.emailAddress || '').toLowerCase() === normalizedEmail,
         );
-        if (
-          matchingEmail?.id &&
-          matchingEmail.verification?.status !== 'verified'
-        ) {
-          await clerkClient.emailAddresses.updateEmailAddress(matchingEmail.id, {
+        let targetEmailId = matchingEmail?.id || null;
+        const clerkPrimaryEmailId =
+          (clerkUser as any)?.primaryEmailAddressId ||
+          (clerkUser as any)?.primary_email_address_id;
+        if (matchingEmail?.id) {
+          const needsVerified = matchingEmail.verification?.status !== 'verified';
+          const needsPrimary =
+            !clerkPrimaryEmailId || clerkPrimaryEmailId !== matchingEmail.id;
+          if (needsVerified || needsPrimary) {
+            await clerkClient.emailAddresses.updateEmailAddress(
+              matchingEmail.id,
+              { verified: true, primary: true },
+            );
+          }
+        } else if (clerkUser?.id) {
+          const createdEmail = await clerkClient.emailAddresses.createEmailAddress({
+            userId: clerkUser.id,
+            emailAddress: normalizedEmail,
             verified: true,
             primary: true,
           });
+          targetEmailId = createdEmail?.id || null;
+        }
+        // Only drop unverified leftovers (abandoned changes); never delete
+        // verified secondary addresses the account may legitimately own.
+        if (clerkUser?.emailAddresses?.length) {
+          for (const address of clerkUser.emailAddresses) {
+            if (!address?.id || address.id === targetEmailId) continue;
+            const addressEmail = String(address.emailAddress || '')
+              .trim()
+              .toLowerCase();
+            if (addressEmail === normalizedEmail) continue;
+            if (address.verification?.status === 'verified') continue;
+            await clerkClient.emailAddresses
+              .deleteEmailAddress(address.id)
+              .catch((cleanupError: any) => {
+                console.warn(
+                  `[UserService] Failed to remove stale Clerk email ${address.id}: ${cleanupError?.message || cleanupError}`,
+                );
+              });
+          }
         }
         if (resolvedClerkUserId) {
           clerkSignInToken = await this.clerkService.createSignInTicket(
@@ -445,10 +546,64 @@ export class UserService {
       return this.syncFromClerk(clerkUser, metadata, userAgent, ip);
     } catch (error) {
       console.error('Sync from Clerk token error:', error);
+      if (error instanceof HttpException) {
+        throw error;
+      }
       throw new ForbiddenException(
         error instanceof Error ? error.message : 'Failed to sync with Clerk'
       );
     }
+  }
+
+  private isStoredClerkEmailDrifted(
+    clerkUser: any,
+    storedEmail: string,
+  ): boolean {
+    const normalizedStored = String(storedEmail || '').trim().toLowerCase();
+    if (!normalizedStored) return false;
+    const addresses: any[] = clerkUser?.emailAddresses || [];
+    const storedAddress = addresses.find(
+      (address) =>
+        String(address?.emailAddress || '').trim().toLowerCase() ===
+        normalizedStored,
+    );
+    if (!storedAddress?.id) return true;
+    const primaryId =
+      clerkUser?.primaryEmailAddressId || clerkUser?.primary_email_address_id;
+    return (
+      storedAddress.verification?.status !== 'verified' ||
+      (Boolean(primaryId) && storedAddress.id !== primaryId)
+    );
+  }
+
+  private resolveClerkEmail(
+    clerkUser: any,
+    preferredEmail?: string,
+  ): { email?: string; verified: boolean; matchedPreferred: boolean } {
+    const addresses: any[] = clerkUser?.emailAddresses || [];
+    const normalize = (value: unknown) =>
+      String(value || '').trim().toLowerCase();
+    const preferred = normalize(preferredEmail);
+    const matchingPreferred = preferred
+      ? addresses.find(
+          (address) => normalize(address?.emailAddress) === preferred,
+        )
+      : undefined;
+    const primaryId =
+      clerkUser?.primaryEmailAddressId || clerkUser?.primary_email_address_id;
+    const target =
+      matchingPreferred ||
+      addresses.find((address) => address?.id && address.id === primaryId) ||
+      addresses.find(
+        (address) => address?.verification?.status === 'verified',
+      ) ||
+      addresses[0];
+
+    return {
+      email: target?.emailAddress ? String(target.emailAddress) : undefined,
+      verified: target?.verification?.status === 'verified',
+      matchedPreferred: Boolean(matchingPreferred),
+    };
   }
 
   async syncFromClerk(clerkUser: any, metadata: SyncUserMetadata = {}, userAgent?: string, ip?: string) {
@@ -456,10 +611,13 @@ export class UserService {
       const clerkUserId = clerkUser.id as string;
       const loginMethod =
         clerkUser.externalAccounts?.[0]?.provider?.replace(/^oauth_/, '') || 'clerk';
-      const rawEmail = clerkUser.emailAddresses?.[0]?.emailAddress as string | undefined;
-      const email = rawEmail;
-
-
+      // metadata.email is set by the email-change/verification screens and is
+      // only honored if it belongs to this Clerk user.
+      let {
+        email,
+        verified: isEmailVerified,
+        matchedPreferred,
+      } = this.resolveClerkEmail(clerkUser, metadata.email);
 
       const phone =
         (clerkUser.unsafeMetadata?.phone as string) ||
@@ -469,16 +627,15 @@ export class UserService {
         metadata.referralCode ||
         (clerkUser.unsafeMetadata?.referralCode as string | undefined);
 
-      const isEmailVerified = Boolean(
-        clerkUser.emailAddresses?.some(
-          (e: any) => e.verification?.status === 'verified',
-        ),
-      );
-
       let user = await this.findUserByClerkId(clerkUserId);
 
       if (!user) {
         user = email ? await this.findUserByEmail(email) : null;
+        if (!user && email) {
+          user = await prisma.user.findFirst({
+            where: { email: { equals: email, mode: 'insensitive' } },
+          });
+        }
         if (user) {
           user = await prisma.user.update({
             where: { id: user.id },
@@ -523,11 +680,62 @@ export class UserService {
       const clerkImageUrl =
         typeof clerkUser.imageUrl === 'string' ? clerkUser.imageUrl.trim() : '';
 
+      const normalizedResolvedEmail = email
+        ? String(email).trim().toLowerCase()
+        : '';
+      const currentStoredEmail = String(user.email || '').trim().toLowerCase();
+
+      // Repair accounts where Postgres holds a verified email Clerk never
+      // received (or never verified/promoted) by moving Clerk forward instead
+      // of reverting the local account.
+      if (
+        !metadata.email &&
+        user.active &&
+        currentStoredEmail &&
+        this.isStoredClerkEmailDrifted(clerkUser, currentStoredEmail)
+      ) {
+        try {
+          await this.updateClerkEmailForLocalUser(user, user.email);
+          email = user.email;
+          isEmailVerified = true;
+          matchedPreferred = true;
+        } catch (repairError: any) {
+          this.logger.warn(
+            `[UserService] Could not repair Clerk email for user ${user.id}: ${repairError?.message || repairError}`,
+          );
+        }
+      }
+
+      // Never rewrite an active user's email from client-supplied metadata:
+      // email changes for active accounts go through the server-side change
+      // path. For unverified accounts, only sync when a supplied metadata email
+      // actually resolved to an address attached to this Clerk user (prevents
+      // a mismatched fallback from reverting the stored email).
+      const shouldSyncEmail =
+        Boolean(email) &&
+        normalizedResolvedEmail !== currentStoredEmail &&
+        !user.active &&
+        (!metadata.email || matchedPreferred);
+
+      if (shouldSyncEmail) {
+        const emailOwner = await prisma.user.findFirst({
+          where: {
+            email: { equals: email, mode: 'insensitive' },
+            id: { not: user.id },
+          },
+          select: { id: true },
+        });
+        if (emailOwner) {
+          throw new ForbiddenException('Email already in use');
+        }
+      }
+
       user = await prisma.user.update({
         where: { id: user.id },
         data: {
           login_timestamp: new Date(),
           isOnline: true,
+          ...(shouldSyncEmail && email ? { email } : {}),
           ...(isEmailVerified && !user.active ? { active: true } : {}),
           ...(metadata.ip_address ? { ip_address: metadata.ip_address } : {}),
           ...(metadata.location ? { location: metadata.location } : {}),
@@ -599,6 +807,9 @@ export class UserService {
       return this.formatSyncUser(user);
     } catch (error) {
       console.error('Sync from Clerk error:', error);
+      if (error instanceof HttpException) {
+        throw error;
+      }
       throw new InternalServerErrorException(
         error instanceof Error ? error.message : 'Failed to sync with Clerk'
       );
@@ -740,12 +951,124 @@ export class UserService {
     };
   }
 
+  private async updateClerkEmailForLocalUser(
+    user: User,
+    newEmail: string,
+  ): Promise<void> {
+    const clerkClient = this.clerkService.getClient();
+    const normalizedNewEmail = newEmail.trim().toLowerCase();
+    const normalizedOldEmail = String(user.email || '').trim().toLowerCase();
+
+    let clerkUser: any = null;
+    try {
+      if (user.clerkUserId) {
+        clerkUser = await clerkClient.users.getUser(user.clerkUserId);
+      }
+    } catch (lookupError: any) {
+      this.logger.warn(
+        `[UserService] Clerk lookup by clerkUserId failed for user ${user.id}: ${lookupError?.message || lookupError}`,
+      );
+    }
+    if (!clerkUser) {
+      clerkUser = await this.clerkService.findByEmail(user.email);
+      if (clerkUser?.id && user.clerkUserId !== clerkUser.id) {
+        await prisma.user.update({
+          where: { id: user.id },
+          data: { clerkUserId: clerkUser.id },
+        });
+      }
+    }
+    if (!clerkUser?.id) {
+      return;
+    }
+
+    try {
+      const existingClerkUser = await this.clerkService.findByEmail(newEmail);
+      if (existingClerkUser?.id && existingClerkUser.id !== clerkUser.id) {
+        throw new ForbiddenException('Email already in use');
+      }
+
+      const addresses: any[] = clerkUser.emailAddresses || [];
+      const previousPrimaryId =
+        clerkUser.primaryEmailAddressId || clerkUser.primary_email_address_id;
+      const nextAddress = addresses.find(
+        (address) =>
+          String(address.emailAddress || '').trim().toLowerCase() ===
+          normalizedNewEmail,
+      );
+      const previousAddress = addresses.find(
+        (address) =>
+          String(address.emailAddress || '').trim().toLowerCase() ===
+          normalizedOldEmail,
+      );
+
+      let targetAddressId = nextAddress?.id || null;
+      if (nextAddress?.id) {
+        await clerkClient.emailAddresses.updateEmailAddress(nextAddress.id, {
+          verified: true,
+          primary: true,
+        });
+      } else {
+        const createdAddress = await clerkClient.emailAddresses.createEmailAddress({
+          userId: clerkUser.id,
+          emailAddress: newEmail,
+          verified: true,
+          primary: true,
+        });
+        targetAddressId = createdAddress?.id || null;
+      }
+
+      const staleAddressIds = new Set<string>();
+      if (previousAddress?.id) staleAddressIds.add(previousAddress.id);
+      if (previousPrimaryId) staleAddressIds.add(previousPrimaryId);
+      for (const address of addresses) {
+        if (!address?.id) continue;
+        if (address.id === targetAddressId) continue;
+        if (address.verification?.status !== 'verified') {
+          staleAddressIds.add(address.id);
+        }
+      }
+      if (targetAddressId) staleAddressIds.delete(targetAddressId);
+      for (const staleId of staleAddressIds) {
+        await clerkClient.emailAddresses
+          .deleteEmailAddress(staleId)
+          .catch((deleteError: any) => {
+            this.logger.warn(
+              `[UserService] Failed to remove old Clerk email ${staleId}: ${deleteError?.message}`,
+            );
+          });
+      }
+    } catch (error: any) {
+      if (error instanceof ForbiddenException) {
+        throw error;
+      }
+      const clerkMessage =
+        error?.errors?.[0]?.longMessage ||
+        error?.errors?.[0]?.message ||
+        error?.message;
+      const isDuplicate = /already|exists|taken|unique/i.test(
+        String(clerkMessage || ''),
+      );
+      throw new ForbiddenException(
+        isDuplicate
+          ? 'Email already in use'
+          : clerkMessage || 'Failed to update email address',
+      );
+    }
+  }
+
   async resendVerificationEmail(
     currentEmail: string,
     newEmail?: string,
+    source: 'email-template' | 'social-signup' = 'email-template',
   ): Promise<any> {
-    const user = await prisma.user.findUnique({
-      where: { email: currentEmail },
+    const normalizedCurrentEmail = String(currentEmail || '').trim().toLowerCase();
+    const normalizedNewEmail = newEmail
+      ? String(newEmail).trim().toLowerCase()
+      : '';
+
+    const user = await prisma.user.findFirst({
+      where: { email: { equals: normalizedCurrentEmail, mode: 'insensitive' } },
       include: { admin: true, subAdmin: true },
     });
 
@@ -768,30 +1091,51 @@ export class UserService {
       throw new ForbiddenException('User already verified');
     }
 
-    // If user wants to change email
-    let emailToUse = currentEmail;
+    const resolvedSource: 'email-template' | 'social-signup' =
+      source === 'social-signup' &&
+      String(user.login_method || '').toLowerCase().includes('tiktok')
+        ? 'social-signup'
+        : 'email-template';
 
-    if (newEmail && newEmail !== currentEmail) {
-      // Optional: check if new email already exists
-      const existingUser = await prisma.user.findUnique({
-        where: { email: newEmail },
+    // If user wants to change email
+    let emailToUse = user.email;
+    const storedEmail = String(user.email || '').trim().toLowerCase();
+    const isEmailChange =
+      Boolean(normalizedNewEmail) && normalizedNewEmail !== storedEmail;
+
+    if (isEmailChange) {
+      const existingUser = await prisma.user.findFirst({
+        where: {
+          email: { equals: normalizedNewEmail, mode: 'insensitive' },
+          id: { not: user.id },
+        },
+        select: { id: true },
       });
 
       if (existingUser) {
         throw new ForbiddenException('Email already in use');
       }
 
-      // Update email
-      await prisma.user.update({
-        where: { id: user.id },
-        data: { email: newEmail },
-      });
+      await this.updateClerkEmailForLocalUser(user, normalizedNewEmail);
+
+      try {
+        await prisma.user.update({
+          where: { id: user.id },
+          data: { email: normalizedNewEmail },
+        });
+      } catch (dbError) {
+        await this.updateClerkEmailForLocalUser(
+          { ...user, email: normalizedNewEmail } as User,
+          user.email,
+        ).catch(() => undefined);
+        throw dbError;
+      }
 
       this.notificationService
         .contactInfoUpdated(user.id, 'email')
         .catch(() => undefined);
 
-      emailToUse = newEmail;
+      emailToUse = normalizedNewEmail;
     }
 
     // Generate new verification code
@@ -811,7 +1155,7 @@ export class UserService {
     });
 
     // Send email to updated email
-    await this.mail.verifyEmail(emailToUse, verificationCode, user.firstName);
+    await this.mail.verifyEmail(emailToUse, verificationCode, user.firstName, resolvedSource);
 
     return {
       message: 'Verification email sent successfully',
@@ -824,14 +1168,52 @@ export class UserService {
     user: User,
     password: string,
   ): Promise<{ verified: boolean; clerkUserId: string | null; user: User }> {
-    const clerkUser = await this.clerkService.findByEmail(user.email);
+    let clerkUser: any = await this.clerkService.findByEmail(user.email);
+
+    // Drifted accounts: Postgres holds a verified email Clerk never received.
+    // Authenticate against the linked Clerk user and move Clerk to the local email.
+    if (!clerkUser?.id && user.clerkUserId) {
+      try {
+        clerkUser = await this.clerkService
+          .getClient()
+          .users.getUser(user.clerkUserId);
+      } catch (lookupError: any) {
+        this.logger.warn(
+          `[UserService] Could not load linked Clerk user for user ${user.id}: ${lookupError?.message || lookupError}`,
+        );
+      }
+    }
 
     if (clerkUser?.id) {
+      const identityMatches =
+        !user.clerkUserId || user.clerkUserId === clerkUser.id;
       const verified = await this.clerkService.verifyPassword(
         clerkUser.id,
         password,
       );
-      return { verified, clerkUserId: clerkUser.id, user };
+      if (!verified) {
+        return { verified: false, clerkUserId: clerkUser.id, user };
+      }
+      if (
+        user.active &&
+        identityMatches &&
+        this.isStoredClerkEmailDrifted(clerkUser, user.email)
+      ) {
+        try {
+          await this.updateClerkEmailForLocalUser(user, user.email);
+        } catch (repairError: any) {
+          this.logger.warn(
+            `[UserService] Could not repair Clerk email for user ${user.id}: ${repairError?.message || repairError}`,
+          );
+          if (repairError instanceof ForbiddenException) {
+            throw repairError;
+          }
+          throw new ForbiddenException(
+            'Could not sync your account email with Clerk. Please try again.',
+          );
+        }
+      }
+      return { verified: true, clerkUserId: clerkUser.id, user };
     }
 
     const passwordMatches = await argon.verify(user.password, password);

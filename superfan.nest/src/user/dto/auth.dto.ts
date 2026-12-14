@@ -414,6 +414,10 @@ export class ResendVerificationDto {
   @IsOptional()
   @IsEmail()
   newEmail?: string;
+
+  @IsOptional()
+  @IsIn(['email-template', 'social-signup'])
+  source?: 'email-template' | 'social-signup';
 }
 
 export class ForgotPasswordDto {
@@ -445,6 +449,10 @@ export class SyncUserDto {
   @IsOptional()
   @IsString()
   location?: string;
+
+  @IsOptional()
+  @IsEmail()
+  email?: string;
 }
 
 export class RewardPaymentDto {
