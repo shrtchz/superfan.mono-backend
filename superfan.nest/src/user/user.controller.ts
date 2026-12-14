@@ -112,6 +112,7 @@ export class UserController {
     return this.userService.resendVerificationEmail(
       dto.currentEmail,
       dto.newEmail,
+      dto.source,
     );
   }
 
