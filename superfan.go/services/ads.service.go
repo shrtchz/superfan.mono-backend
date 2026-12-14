@@ -735,7 +735,7 @@ func (s *adsServiceImpl) AwardMidQuizAdReward(ctx context.Context, req *AwardAdR
 		}, nil
 	}
 
-	// 3. Platform daily reward ad cap quota check (Max 5 rewarded ads per user per day = 1,000 PTS/day)
+	// 3. Platform daily reward ad cap quota check (Max 5 rewarded ads per user per day)
 	lagosLoc, errLoc := time.LoadLocation("Africa/Lagos")
 	if errLoc != nil {
 		lagosLoc = time.FixedZone("WAT", 1*60*60)
@@ -779,12 +779,12 @@ func (s *adsServiceImpl) AwardMidQuizAdReward(ctx context.Context, req *AwardAdR
 		}, nil
 	}
 
-	// 4. Award points converted to Naira in the Savings Wallet using dynamic ads conversion rate.
-	rewardPoints := rule.PointsAwardAmount
-	if rewardPoints <= 0 {
-		rewardPoints = 200
-	}
+	// 4. Award points based on the admin-configured ads point rate, converted to Naira in the Savings Wallet.
 	adsConversionRate := s.getAdsPointsToNairaRate(ctx)
+	if adsConversionRate <= 0 {
+		adsConversionRate = 200
+	}
+	rewardPoints := adsConversionRate
 	rewardNaira := math.Round((float64(rewardPoints)/float64(adsConversionRate))*100) / 100
 	var newBalance float64
 
