@@ -9,6 +9,10 @@ import { ConfigService } from '@nestjs/config';
 import * as argon from 'argon2';
 import { v4 as uuidv4 } from 'uuid';
 import { failureResponse } from '../common/interceptors/response.interceptor';
+import {
+  getCountrySearchFilters,
+  normalizeCountryName,
+} from '../common/utils/country.util';
 import { PointsConversionUtil } from '../common/utils/points-conversion.util';
 import { ClerkService } from '../common/clerk/clerk.service';
 import { MailService } from '../mail/mail.service';
@@ -1093,7 +1097,7 @@ export class AdminService {
           { phone: { contains: q, mode: 'insensitive' } },
           { bvn: { contains: q, mode: 'insensitive' } },
           { nin: { contains: q, mode: 'insensitive' } },
-          { country: { contains: q, mode: 'insensitive' } },
+          ...getCountrySearchFilters(q),
           { state: { contains: q, mode: 'insensitive' } },
         ];
       }
@@ -1209,7 +1213,7 @@ export class AdminService {
           birthDate: user.dob ?? null,
           dob: user.dob ?? null,
           age,
-          country: user.country || null,
+          country: normalizeCountryName(user.country),
           state: user.state || null,
           verifiedPhoto: user.verify_photo || null,
           verify_photo: user.verify_photo || null,

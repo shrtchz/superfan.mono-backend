@@ -1,7 +1,92 @@
 import { Injectable } from '@nestjs/common';
 import { prisma } from '../prisma/prisma';
 import { WalletService } from '../wallet/wallet.service';
+import {
+  aggregateCountryCounts,
+  aggregateStateCounts,
+} from '../common/utils/country.util';
 
+
+interface RevenueSourceRow {
+  daily: number;
+  weekly: number;
+  monthly: number;
+  quarterly: number;
+  yearly: number;
+  all_time: number;
+}
+
+interface RewardTypeRow {
+  type: string;
+  amount: number;
+}
+
+type RevenuePeriod = 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'yearly';
+type RewardCategory = 'referral' | 'ads' | 'quiz' | 'other';
+
+interface RevenueWindows {
+  daily: Date;
+  weekly: Date;
+  monthly: Date;
+  quarterly: Date;
+  yearly: Date;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function buildRevenueWindows(now: Date): RevenueWindows {
+  const todayStartMs = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate(),
+  );
+  const startOfLastDays = (days: number) =>
+    new Date(todayStartMs - (days - 1) * DAY_MS);
+
+  return {
+    daily: new Date(todayStartMs),
+    weekly: startOfLastDays(7),
+    monthly: startOfLastDays(30),
+    quarterly: startOfLastDays(90),
+    yearly: startOfLastDays(365),
+  };
+}
+
+export function classifyRewardType(rawType: string): RewardCategory {
+  const normalized = (rawType || '').toLowerCase();
+  const tokens = normalized.split(/[^a-z]+/).filter(Boolean);
+
+  if (tokens.includes('referral')) return 'referral';
+  if (tokens.includes('ad') || tokens.includes('ads')) return 'ads';
+  if (
+    tokens.includes('quiz') ||
+    tokens.includes('jackpot') ||
+    tokens.includes('versus')
+  ) {
+    return 'quiz';
+  }
+  return 'other';
+}
+
+function toFiniteNumber(value: unknown): number {
+  const parsed = Number(value ?? 0);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function roundMoney(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function normalizeSourceRow(row: RevenueSourceRow | undefined): RevenueSourceRow {
+  return {
+    daily: toFiniteNumber(row?.daily),
+    weekly: toFiniteNumber(row?.weekly),
+    monthly: toFiniteNumber(row?.monthly),
+    quarterly: toFiniteNumber(row?.quarterly),
+    yearly: toFiniteNumber(row?.yearly),
+    all_time: toFiniteNumber(row?.all_time),
+  };
+}
 
 @Injectable()
 export class AnalyticsService {
@@ -209,9 +294,9 @@ export class AnalyticsService {
       });
 
       const usersByState = await prisma.user.groupBy({
-        by: ['address'],
+        by: ['state'],
         _count: {
-          address: true,
+          state: true,
         },
       });
 
@@ -224,15 +309,19 @@ export class AnalyticsService {
           averageDailyUsers: Number(averageDailyUsers.toFixed(2)),
         },
 
-        locationByCountry: usersByCountry.map((item) => ({
-          country: item.country,
-          count: item._count.country,
-        })),
+        locationByCountry: aggregateCountryCounts(
+          usersByCountry.map((item) => ({
+            country: item.country,
+            count: item._count.country,
+          })),
+        ),
 
-        locationByState: usersByState.map((item) => ({
-          state: item.address,
-          count: item._count.address,
-        })),
+        locationByState: aggregateStateCounts(
+          usersByState.map((item) => ({
+            state: item.state,
+            count: item._count.state,
+          })),
+        ),
 
         lastUpdated: now,
       };
@@ -297,10 +386,12 @@ export class AnalyticsService {
         },
       });
 
-      return usersByCountry.map((item) => ({
-        country: item.country,
-        count: item._count.country,
-      }));
+      return aggregateCountryCounts(
+        usersByCountry.map((item) => ({
+          country: item.country,
+          count: item._count.country,
+        })),
+      );
     } catch (error) {
       throw error;
     }
@@ -315,29 +406,133 @@ export class AnalyticsService {
         },
       });
 
-      return usersByState.map((item) => ({
-        state: item.state,
-        count: item._count.state,
-      }));
+      return aggregateStateCounts(
+        usersByState.map((item) => ({
+          state: item.state,
+          count: item._count.state,
+        })),
+      );
     } catch (error) {
       throw error;
     }
   }
 
-    async getRevenueAnalytics() {
+  async getRevenueAnalytics() {
+    const now = new Date();
+    const windows = buildRevenueWindows(now);
+
+    // Totals mirror the Go ledger summary source-table definitions:
+    // ads = AdCampaign.totalFee (paid), subs = SubscriptionDebit.amount (successful),
+    // shop = Order.totalAmount (paid, non-cancelled), expenses = paid NGN rewards.
+    const [adsRows, subscriptionRows, orderRows, rewardRows] =
+      await Promise.all([
+        prisma.$queryRaw<RevenueSourceRow[]>`
+          SELECT
+            COALESCE(SUM("totalFee") FILTER (WHERE "createdAt" >= ${windows.daily}), 0)::double precision AS "daily",
+            COALESCE(SUM("totalFee") FILTER (WHERE "createdAt" >= ${windows.weekly}), 0)::double precision AS "weekly",
+            COALESCE(SUM("totalFee") FILTER (WHERE "createdAt" >= ${windows.monthly}), 0)::double precision AS "monthly",
+            COALESCE(SUM("totalFee") FILTER (WHERE "createdAt" >= ${windows.quarterly}), 0)::double precision AS "quarterly",
+            COALESCE(SUM("totalFee") FILTER (WHERE "createdAt" >= ${windows.yearly}), 0)::double precision AS "yearly",
+            COALESCE(SUM("totalFee"), 0)::double precision AS "all_time"
+          FROM "AdCampaign"
+          WHERE UPPER(COALESCE("paymentStatus", '')) IN ('PAID', 'SUCCESS', 'COMPLETED')
+        `,
+        prisma.$queryRaw<RevenueSourceRow[]>`
+          SELECT
+            COALESCE(SUM(amount) FILTER (WHERE "debitDate" >= ${windows.daily}), 0)::double precision AS "daily",
+            COALESCE(SUM(amount) FILTER (WHERE "debitDate" >= ${windows.weekly}), 0)::double precision AS "weekly",
+            COALESCE(SUM(amount) FILTER (WHERE "debitDate" >= ${windows.monthly}), 0)::double precision AS "monthly",
+            COALESCE(SUM(amount) FILTER (WHERE "debitDate" >= ${windows.quarterly}), 0)::double precision AS "quarterly",
+            COALESCE(SUM(amount) FILTER (WHERE "debitDate" >= ${windows.yearly}), 0)::double precision AS "yearly",
+            COALESCE(SUM(amount), 0)::double precision AS "all_time"
+          FROM "SubscriptionDebit"
+          WHERE UPPER(COALESCE(status, '')) IN ('SUCCESS', 'PAID', 'COMPLETED')
+        `,
+        prisma.$queryRaw<RevenueSourceRow[]>`
+          SELECT
+            COALESCE(SUM("totalAmount") FILTER (WHERE "createdAt" >= ${windows.daily}), 0)::double precision AS "daily",
+            COALESCE(SUM("totalAmount") FILTER (WHERE "createdAt" >= ${windows.weekly}), 0)::double precision AS "weekly",
+            COALESCE(SUM("totalAmount") FILTER (WHERE "createdAt" >= ${windows.monthly}), 0)::double precision AS "monthly",
+            COALESCE(SUM("totalAmount") FILTER (WHERE "createdAt" >= ${windows.quarterly}), 0)::double precision AS "quarterly",
+            COALESCE(SUM("totalAmount") FILTER (WHERE "createdAt" >= ${windows.yearly}), 0)::double precision AS "yearly",
+            COALESCE(SUM("totalAmount"), 0)::double precision AS "all_time"
+          FROM "Order"
+          WHERE UPPER(COALESCE("paymentStatus", '')) = 'PAID'
+            AND UPPER(COALESCE(status::text, '')) <> 'CANCELLED'
+            AND UPPER(COALESCE(currency, 'NGN')) = 'NGN'
+        `,
+        prisma.$queryRaw<RewardTypeRow[]>`
+          SELECT
+            "type" AS "type",
+            COALESCE(SUM(amount), 0)::double precision AS "amount"
+          FROM "Reward"
+          WHERE UPPER(COALESCE(currency, 'NGN')) = 'NGN'
+            AND UPPER(COALESCE(status::text, '')) IN ('PAID_OUT', 'SUCCESS', 'COMPLETED')
+          GROUP BY "type"
+        `,
+      ]);
+
+    const ads = normalizeSourceRow(adsRows[0]);
+    const subscriptions = normalizeSourceRow(subscriptionRows[0]);
+    const shop = normalizeSourceRow(orderRows[0]);
+
+    const periodTotal = (period: RevenuePeriod | 'all_time') =>
+      roundMoney(ads[period] + subscriptions[period] + shop[period]);
+
+    const rewardTotals: Record<RewardCategory, number> = {
+      referral: 0,
+      ads: 0,
+      quiz: 0,
+      other: 0,
+    };
+
+    for (const row of rewardRows) {
+      const category = classifyRewardType(String(row?.type ?? ''));
+      rewardTotals[category] += toFiniteNumber(row?.amount);
+    }
+
+    const grossRevenue = roundMoney(
+      ads.all_time + subscriptions.all_time + shop.all_time,
+    );
+    const totalExpenses = roundMoney(
+      rewardTotals.referral +
+        rewardTotals.ads +
+        rewardTotals.quiz +
+        rewardTotals.other,
+    );
+    const netRevenue = roundMoney(grossRevenue - totalExpenses);
+    const profitMargin =
+      grossRevenue > 0
+        ? roundMoney((netRevenue / grossRevenue) * 100)
+        : 0;
+
+    const toBreakdown = (period: RevenuePeriod | 'all_time') => ({
+      ads: roundMoney(ads[period]),
+      subscriptions: roundMoney(subscriptions[period]),
+      shop: roundMoney(shop[period]),
+      total: periodTotal(period),
+    });
+
     return {
-      daily: 0,
-      weekly: 0,
-      monthly: 0,
-      quarterly: 0,
-      yearly: 0,
-      gross_revenue: 0,
-      total_expenses: 0,
-      net_revenue: 0,
-      profit_margin: 0.00,
-      referral_bonuses: 0,
-      ads_rewards: 0,
-      quiz_rewards: 0
+      daily: periodTotal('daily'),
+      weekly: periodTotal('weekly'),
+      monthly: periodTotal('monthly'),
+      quarterly: periodTotal('quarterly'),
+      yearly: periodTotal('yearly'),
+      gross_revenue: grossRevenue,
+      total_expenses: totalExpenses,
+      net_revenue: netRevenue,
+      profit_margin: profitMargin,
+      referral_bonuses: roundMoney(rewardTotals.referral),
+      ads_rewards: roundMoney(rewardTotals.ads),
+      quiz_rewards: roundMoney(rewardTotals.quiz),
+      other_rewards: roundMoney(rewardTotals.other),
+      breakdown: {
+        all_time: toBreakdown('all_time'),
+        yearly: toBreakdown('yearly'),
+      },
+      currency: 'NGN',
+      generated_at: now.toISOString(),
     };
   }
 

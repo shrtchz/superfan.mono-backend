@@ -21,6 +21,10 @@ import {
   buildAccountBannedPayload,
 } from '../common/auth/account-ban';
 import { generateReferralCode } from '../common/shared/lib';
+import {
+  getCountrySearchFilters,
+  normalizeCountryName,
+} from '../common/utils/country.util';
 import { PointsConversionUtil } from '../common/utils/points-conversion.util';
 import { ExchangeRateService } from '../common/services/exchange-rate.service';
 import { generateFiveUniqueRandomNumbers } from '../common/utils/utils';
@@ -495,7 +499,7 @@ export class UserService {
       subscriptionPlan: user.subscriptionPlan,
       lastLoginTimeStamp: user.login_timestamp,
       state: user.state,
-      country: user.country,
+      country: normalizeCountryName(user.country),
       ip_address: user.ip_address,
       location: user.location,
       profilePicture: user.profilePicture,
@@ -2190,13 +2194,15 @@ async getCard(userId: number): Promise<any> {
         throw new NotFoundException('User not found');
       }
 
+      const normalizedCountry = normalizeCountryName(dto.country);
+
       const user = await prisma.user.update({
         where: { id: userId },
         data: {
           ...(dto.dob && { dob: new Date(dto.dob) }),
           ...(dto.firstName && { firstName: dto.firstName }),
           ...(dto.lastName && { lastName: dto.lastName }),
-          ...(dto.country && { country: dto.country }),
+          ...(normalizedCountry && { country: normalizedCountry }),
           ...(dto.address && { address: dto.address }),
           ...(dto.bvn && { bvn: dto.bvn }),
           ...(dto.nin && { nin: dto.nin }),
@@ -2668,7 +2674,7 @@ async getCard(userId: number): Promise<any> {
         lastName: user.lastName || '',
         fullName: [user.firstName, user.lastName].filter(Boolean).join(' '),
         dob: user.dob ? user.dob.toISOString() : '',
-        country: user.country || '',
+        country: normalizeCountryName(user.country) || '',
         state: user.state || '',
         address: user.address || '',
         bvn: user.bvn || '',
@@ -2859,7 +2865,9 @@ async getCard(userId: number): Promise<any> {
     assign('bvn');
     assign('nin');
     assign('roleName');
-    assign('country');
+    if (dto.country !== undefined) {
+      patch.country = normalizeCountryName(dto.country);
+    }
     assign('subscriptionPlan');
     assign('profilePicture');
 
@@ -3353,7 +3361,7 @@ async sweepExpiredSubscriptions(): Promise<number> {
           { phone: { contains: q, mode: 'insensitive' } },
           { bvn: { contains: q, mode: 'insensitive' } },
           { nin: { contains: q, mode: 'insensitive' } },
-          { country: { contains: q, mode: 'insensitive' } },
+          ...getCountrySearchFilters(q),
           { state: { contains: q, mode: 'insensitive' } },
         ];
       }
@@ -3469,7 +3477,7 @@ async sweepExpiredSubscriptions(): Promise<number> {
           birthDate: user.dob ?? null,
           dob: user.dob ?? null,
           age,
-          country: user.country || null,
+          country: normalizeCountryName(user.country),
           state: user.state || null,
           verifiedPhoto: user.verify_photo || null,
           verify_photo: user.verify_photo || null,
