@@ -26,6 +26,7 @@ import {
   normalizeCountryName,
 } from '../common/utils/country.util';
 import { PointsConversionUtil } from '../common/utils/points-conversion.util';
+import { isValidQuizTimePair } from '../common/utils/quiz-time-rules';
 import { ExchangeRateService } from '../common/services/exchange-rate.service';
 import { generateFiveUniqueRandomNumbers } from '../common/utils/utils';
 import { ElasticsearchService } from '../elasticsearch/elasticsearch.service';
@@ -870,24 +871,30 @@ export class UserService {
     userId: number,
     dto: UpdateOnboardingDto,
   ): Promise<any> {
+    const questionCount = Number(dto.questionPreference);
+    const timeMinutes = Number(dto.timePreference);
+    if (!isValidQuizTimePair(questionCount, timeMinutes)) {
+      throw new BadRequestException(
+        'Invalid quiz duration for the selected question count. Timed quizzes allow 24-60 seconds per question in 5-minute steps.',
+      );
+    }
+
     const questionMap = {
       '5': 'Q5',
+      '10': 'Q10',
+      '15': 'Q15',
+      '20': 'Q20',
       '25': 'Q25',
-      '50': 'Q50',
-      '100': 'Q100',
-      '200': 'Q200',
-      '400': 'Q400',
-      '1000': 'Q1000',
+      '30': 'Q30',
     } as const;
 
     const timeMap = {
       '5': 'T5',
+      '10': 'T10',
       '15': 'T15',
+      '20': 'T20',
+      '25': 'T25',
       '30': 'T30',
-      '45': 'T45',
-      '60': 'T60',
-      unlimited: 'UNLIMITED',
-      timefree: 'UNLIMITED',
     } as const;
 
     const user = await prisma.user.findUnique({

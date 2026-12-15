@@ -10,6 +10,7 @@ import {
   MinLength,
 } from 'class-validator';
 import { SubscriptionPlan, TestLevel } from '@prisma/client'
+import { QUIZ_PREFERENCE_VALUES } from '../../common/utils/quiz-time-rules';
 // import {
 //   Language,
 //   Subject,
@@ -170,10 +171,10 @@ export class UpdateOnboardingDto {
   @IsEnum(['basic', 'intermediate', 'advanced'])
   testLevel: 'basic' | 'intermediate' | 'advanced';
 
-  @IsIn(['5', '25', '50', '100', '200', '400', '1000'])
+  @IsIn([...QUIZ_PREFERENCE_VALUES])
   questionPreference: string;
 
-  @IsIn(['5', '15', '30', '45', '60', 'unlimited', 'timefree'])
+  @IsIn([...QUIZ_PREFERENCE_VALUES])
   timePreference: string;
 
   @IsOptional()

@@ -288,24 +288,14 @@ func (s *QuizSessionV2Service) createNewSession(req models.CreateSessionV2Reques
 
 	_, amountInUSDC, amountInUSDT := computeSessionEarnings(totalEarning)
 
-	var startedAt *time.Time
-	var expiresAt *time.Time
-	var sessionTotalTime *int
-
-	if resolved.timefree {
-		sessionTotalTime = nil
-	} else {
-		minutes := totalTimeMinutes
-		sessionTotalTime = &minutes
-	}
-
 	// For both random and custom sessions, startedAt and expiresAt remain nil
 	// until the user begins the session.
+	var startedAt *time.Time
+	var expiresAt *time.Time
 
-	timeRemaining := 0
-	if sessionTotalTime != nil {
-		timeRemaining = *sessionTotalTime
-	}
+	minutes := totalTimeMinutes
+	sessionTotalTime := &minutes
+	timeRemaining := totalTimeMinutes
 
 	submissionMode := normalizeSubmissionMode(req.SubmissionMode)
 	if strings.TrimSpace(req.SubmissionMode) == "" && user.SubmissionMode != nil {
@@ -372,7 +362,6 @@ type resolvedSessionPreferences struct {
 	level              string
 	questionPreference string
 	timePreference     string
-	timefree           bool
 }
 
 func (s *QuizSessionV2Service) loadUser(userID int) (*models.User, error) {
@@ -384,6 +373,8 @@ func (s *QuizSessionV2Service) loadUser(userID int) (*models.User, error) {
 		"languagePreference",
 		"subjectPreference",
 		"testLevel",
+		"questionPreference",
+		"timePreference",
 		"submissionMode",
 	).First(&user, userID).Error
 
@@ -555,11 +546,8 @@ func (s *QuizSessionV2Service) buildPreviewSession(
 	}
 
 	isRandom := false
-	var sessionTotalTime *int
-	if !resolved.timefree {
-		minutes := totalTimeMinutes
-		sessionTotalTime = &minutes
-	}
+	minutes := totalTimeMinutes
+	sessionTotalTime := &minutes
 
 	previewSubmissionMode := normalizeSubmissionMode(req.SubmissionMode)
 	if strings.TrimSpace(req.SubmissionMode) == "" && user.SubmissionMode != nil {
@@ -676,8 +664,8 @@ func (s *QuizSessionV2Service) resolvePreferences(
 		language:           "yoruba",
 		subject:            "general",
 		level:              "basic",
-		questionPreference: "25",
-		timePreference:     "5",
+		questionPreference: strconv.Itoa(defaultQuizQuestionCount),
+		timePreference:     strconv.Itoa(defaultQuizDurationMinute),
 	}
 
 	// 1. Baseline from user profile settings if available
@@ -691,22 +679,23 @@ func (s *QuizSessionV2Service) resolvePreferences(
 		if user.TestLevel != nil && strings.TrimSpace(*user.TestLevel) != "" {
 			resolved.level = strings.TrimSpace(*user.TestLevel)
 		}
-		if user.QuestionPreference != nil && strings.TrimSpace(*user.QuestionPreference) != "" {
-			q := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(*user.QuestionPreference)), "Q")
-			if q != "" {
-				resolved.questionPreference = q
-			}
+
+		userQuestionPreference := ""
+		if user.QuestionPreference != nil {
+			userQuestionPreference = strings.TrimSpace(*user.QuestionPreference)
 		}
-		if user.TimePreference != nil && strings.TrimSpace(*user.TimePreference) != "" {
-			t := strings.TrimSpace(*user.TimePreference)
-			if strings.EqualFold(t, "unlimited") || strings.EqualFold(t, "timefree") {
-				resolved.timefree = true
-			} else {
-				t = strings.TrimPrefix(strings.ToUpper(t), "T")
-				if t != "" {
-					resolved.timePreference = t
-				}
-			}
+		userTimePreference := ""
+		if user.TimePreference != nil {
+			userTimePreference = strings.TrimSpace(*user.TimePreference)
+		}
+		// Only adopt stored quiz timing when both fields exist, so legacy partial
+		// profiles fall back to a valid default pair instead of an invalid mix.
+		if userQuestionPreference != "" && userTimePreference != "" {
+			resolved.questionPreference = strings.TrimPrefix(
+				strings.ToUpper(userQuestionPreference),
+				"Q",
+			)
+			resolved.timePreference = userTimePreference
 		}
 	}
 
@@ -723,21 +712,27 @@ func (s *QuizSessionV2Service) resolvePreferences(
 		}
 		if preferences.QuestionCount > 0 {
 			resolved.questionPreference = strconv.Itoa(preferences.QuestionCount)
+		} else if preferences.QuestionCount < 0 {
+			return nil, utils.NewAppError(
+				http.StatusBadRequest,
+				"INVALID_REQUEST",
+				"invalid questionCount: allowed question counts are 5, 10, 15, 20, 25, or 30",
+			)
 		}
 		if preferences.TimerMinutes != nil {
-			if *preferences.TimerMinutes <= 0 {
-				resolved.timefree = true
-			} else {
-				resolved.timefree = false
-				resolved.timePreference = strconv.Itoa(*preferences.TimerMinutes)
-			}
+			resolved.timePreference = strconv.Itoa(*preferences.TimerMinutes)
 		}
 	}
 
-	if resolved.timefree {
-		// Question sampling does not depend on timer; use a stable default for pack fetch.
-		resolved.timePreference = "5"
+	questionCount, durationMinutes, err := resolveQuizTimePair(
+		resolved.questionPreference,
+		resolved.timePreference,
+	)
+	if err != nil {
+		return nil, err
 	}
+	resolved.questionPreference = strconv.Itoa(questionCount)
+	resolved.timePreference = strconv.Itoa(durationMinutes)
 
 	return resolved, nil
 }

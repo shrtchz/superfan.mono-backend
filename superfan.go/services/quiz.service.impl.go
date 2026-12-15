@@ -1012,28 +1012,13 @@ func (u *QuizServiceImpl) GetQuizByPreferencesWithExclusions(
 	excludeIDs []string,
 ) (map[string]interface{}, error) {
 
-	// --- Parse Question Limit (default: 25) ---
-	questionLimit := 25
-	if q := strings.TrimSpace(questionPreference); q != "" {
-		q = strings.TrimPrefix(strings.ToUpper(q), "Q")
-		parsed, err := strconv.Atoi(q)
-		if err != nil || parsed <= 0 {
-			return nil, utils.NewAppError(http.StatusBadRequest, "INVALID_PARAM",
-				"invalid questionPreference: must be a number like '25' or 'Q25'")
-		}
-		questionLimit = parsed
-	}
-
-	// --- Parse Time Limit (default: 5) ---
-	totalTimeMinutes := 5
-	if t := strings.TrimSpace(timePreference); t != "" {
-		t = strings.TrimPrefix(strings.ToUpper(t), "T")
-		parsed, err := strconv.Atoi(t)
-		if err != nil || parsed <= 0 {
-			return nil, utils.NewAppError(http.StatusBadRequest, "INVALID_PARAM",
-				"invalid timePreference: must be a number like '5' or 'T45'")
-		}
-		totalTimeMinutes = parsed
+	// --- Parse Question Limit (default: 10) ---
+	questionLimit, totalTimeMinutes, err := resolveQuizTimePair(
+		questionPreference,
+		timePreference,
+	)
+	if err != nil {
+		return nil, err
 	}
 
 	// --- Build Filter ---
