@@ -1218,7 +1218,11 @@ enum EarningStatus {
 
 enum QuestionPreference {
   Q5    @map("5")
+  Q10   @map("10")
+  Q15   @map("15")
+  Q20   @map("20")
   Q25   @map("25")
+  Q30   @map("30")
   Q50   @map("50")
   Q100  @map("100")
   Q200  @map("200")
@@ -1228,8 +1232,10 @@ enum QuestionPreference {
 
 enum TimePreference {
   T5        @map("5")
-  T25       @map("25")
+  T10       @map("10")
   T15       @map("15")
+  T20       @map("20")
+  T25       @map("25")
   T30       @map("30")
   T45       @map("45")
   T60       @map("60")

@@ -764,9 +764,11 @@ func (pc *PaymentController) ConvertCurrency(c *gin.Context) {
 	ratesMap, _ := ratesData["rates"].(map[string]float64)
 	pricesMap, _ := ratesData["pricesInNgn"].(map[string]float64)
 
-	toRate := ratesMap[strings.ToUpper(toCurrency)]
-	if toRate == 0 {
-		toRate = 1.0 / 1500.0
+	toKey := normalizeRateKey(toCurrency)
+	toRate, ok := ratesMap[toKey]
+	if !ok || toRate <= 0 {
+		utils.SendError(c, http.StatusBadRequest, "UNSUPPORTED_CURRENCY", fmt.Sprintf("No exchange rate available for %s", toCurrency))
+		return
 	}
 	convertedAmount := amount * toRate
 
@@ -777,10 +779,18 @@ func (pc *PaymentController) ConvertCurrency(c *gin.Context) {
 		"fromCurrency":      fromCurrency,
 		"toCurrency":        toCurrency,
 		"rate":              toRate,
-		"priceInNgn":        pricesMap[strings.ToUpper(toCurrency)],
+		"priceInNgn":        pricesMap[toKey],
 		"convertedAmount":   convertedAmount,
 		"timestamp":         time.Now().Format(time.RFC3339),
 	})
+}
+
+func normalizeRateKey(currency string) string {
+	trimmed := strings.TrimSpace(currency)
+	if strings.EqualFold(trimmed, "cNGN") {
+		return "cNGN"
+	}
+	return strings.ToUpper(trimmed)
 }
 
 // GetUserWalletBalance handles GET /v1/payment/user-wallet-balance?userId=...

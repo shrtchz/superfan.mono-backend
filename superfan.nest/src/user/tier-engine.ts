@@ -81,14 +81,23 @@ export interface TierStatisticsResponse {
   tiers: TierCardState[];
 }
 
-export function calculateCashValue(lifetimePoints: number): number {
+export function calculateCashValue(
+  lifetimePoints: number,
+  pointsPerNaira: number,
+): number {
+  if (!Number.isFinite(pointsPerNaira) || pointsPerNaira <= 0) {
+    throw new Error('pointsPerNaira must be a positive number');
+  }
   const safePoints = Math.max(0, Math.floor(Number(lifetimePoints) || 0));
-  return Number((safePoints / 1000).toFixed(2));
+  return Number((safePoints / pointsPerNaira).toFixed(2));
 }
 
-export function calculateTierStatistics(lifetimePointsRaw: number): TierStatisticsResponse {
+export function calculateTierStatistics(
+  lifetimePointsRaw: number,
+  pointsPerNaira: number,
+): TierStatisticsResponse {
   const lifetimePoints = Math.max(0, Math.floor(Number(lifetimePointsRaw) || 0));
-  const cashValue = calculateCashValue(lifetimePoints);
+  const cashValue = calculateCashValue(lifetimePoints, pointsPerNaira);
 
   // Find the highest tier reached
   const currentTierDef = [...TIER_CONFIG]

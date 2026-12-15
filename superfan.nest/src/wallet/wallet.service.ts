@@ -321,8 +321,21 @@ export class WalletService {
   }
 
 
+  private resolveRewardCategory(type: string): 'ads' | 'quiz' {
+    const normalized = String(type || '').trim().toLowerCase();
+    return (
+      /^ads?([_-]|$)/.test(normalized) ||
+      normalized.endsWith('_ad') ||
+      normalized.endsWith('-ad') ||
+      normalized.includes('ad_reward') ||
+      normalized.includes('ad-reward')
+    )
+      ? 'ads'
+      : 'quiz';
+  }
+
   async createReward(userId: number, points: number, type: string, status: EarningStatus) {
-    const category = type.toLowerCase().includes('ad') ? 'ads' : 'quiz';
+    const category = this.resolveRewardCategory(type);
     const amount = await this.pointsConversionUtil.pointsToNaira(points, category);
     return this.createRewardWithAmount(userId, amount, 'NGN', type, status);
   }
@@ -339,11 +352,11 @@ export class WalletService {
     });
 
     // Credit the wallet - system rewards always go to Savings Account
-    const rewardLabel = type.toLowerCase().includes('ad') ? 'Ads Reward' : 'Test Quiz Earning';
+    const isAdsReward = this.resolveRewardCategory(type) === 'ads';
+    const rewardLabel = isAdsReward ? 'Ads Reward' : 'Test Quiz Earning';
     await this.creditWallet(userId, amount, rewardLabel, rewardLabel, 'Savings', currency);
 
-    // Send notification — ad rewards carry the ₦2-per-ad copy
-    if (type.toLowerCase().includes('ad')) {
+    if (isAdsReward) {
       await this.notificationService.adRewardCredited(userId, amount);
     } else {
       await this.notificationService.createNotification(
@@ -422,8 +435,8 @@ export class WalletService {
   }
 
   /**
-   * Credits a flat 500 PTS (₦0.50 at 1,000 PTS = ₦1) consolation reward to every participant
-   * who completes a live quiz when jackpot odds are heavily diluted
+   * Credits a flat consolation reward (500 PTS converted at the admin quiz rate)
+   * to every participant who completes a live quiz when jackpot odds are heavily diluted
    * (participants / winner-spots ≥ 20, i.e. ≤ 5% win chance).
    *
    * Awarded on top of jackpot winnings for actual winners.

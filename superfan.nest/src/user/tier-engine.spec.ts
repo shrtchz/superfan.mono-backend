@@ -8,18 +8,20 @@ import {
 describe('TierEngine - Tier Calculation & Progression', () => {
   describe('Cash Value Calculation (1,000 PTS = ₦1)', () => {
     it('formats cash value correctly for standard and fractional amounts', () => {
-      expect(calculateCashValue(0)).toBe(0);
-      expect(calculateCashValue(1000)).toBe(1.0);
-      expect(calculateCashValue(124500)).toBe(124.5);
-      expect(calculateCashValue(124555)).toBe(124.56);
-      expect(calculateCashValue(500000)).toBe(500.0);
-      expect(calculateCashValue(-100)).toBe(0);
+      expect(calculateCashValue(0, 1000)).toBe(0);
+      expect(calculateCashValue(1000, 1000)).toBe(1.0);
+      expect(calculateCashValue(124500, 1000)).toBe(124.5);
+      expect(calculateCashValue(124555, 1000)).toBe(124.56);
+      expect(calculateCashValue(500000, 1000)).toBe(500.0);
+      expect(calculateCashValue(-100, 1000)).toBe(0);
+      expect(calculateCashValue(124500, 2500)).toBe(49.8);
+      expect(() => calculateCashValue(1000, 0)).toThrow();
     });
   });
 
   describe('Tier Thresholds and Edge Cases', () => {
     it('handles 0 PTS: all 5 tiers locked, no current tier, targets Bronze', () => {
-      const stats = calculateTierStatistics(0);
+      const stats = calculateTierStatistics(0, 1000);
       expect(stats.lifetimePoints).toBe(0);
       expect(stats.cashValue).toBe(0);
       expect(stats.currentTier).toBeNull();
@@ -34,7 +36,7 @@ describe('TierEngine - Tier Calculation & Progression', () => {
     });
 
     it('handles 5,000 PTS: below Bronze', () => {
-      const stats = calculateTierStatistics(5000);
+      const stats = calculateTierStatistics(5000, 1000);
       expect(stats.currentTier).toBeNull();
       expect(stats.nextTier?.name).toBe('Bronze');
       expect(stats.pointsNeeded).toBe(5000);
@@ -43,7 +45,7 @@ describe('TierEngine - Tier Calculation & Progression', () => {
     });
 
     it('handles 9,999 PTS: just below Bronze threshold', () => {
-      const stats = calculateTierStatistics(9999);
+      const stats = calculateTierStatistics(9999, 1000);
       expect(stats.currentTier).toBeNull();
       expect(stats.nextTier?.name).toBe('Bronze');
       expect(stats.pointsNeeded).toBe(1);
@@ -52,7 +54,7 @@ describe('TierEngine - Tier Calculation & Progression', () => {
     });
 
     it('handles exactly 10,000 PTS: Bronze becomes Current', () => {
-      const stats = calculateTierStatistics(10000);
+      const stats = calculateTierStatistics(10000, 1000);
       expect(stats.currentTier?.name).toBe('Bronze');
       expect(stats.nextTier?.name).toBe('Silver');
       expect(stats.pointsNeeded).toBe(40000);
@@ -65,7 +67,7 @@ describe('TierEngine - Tier Calculation & Progression', () => {
     });
 
     it('handles 49,999 PTS: just below Silver threshold', () => {
-      const stats = calculateTierStatistics(49999);
+      const stats = calculateTierStatistics(49999, 1000);
       expect(stats.currentTier?.name).toBe('Bronze');
       expect(stats.nextTier?.name).toBe('Silver');
       expect(stats.pointsNeeded).toBe(1);
@@ -74,7 +76,7 @@ describe('TierEngine - Tier Calculation & Progression', () => {
     });
 
     it('handles exactly 50,000 PTS: Silver becomes Current, Bronze is Unlocked', () => {
-      const stats = calculateTierStatistics(50000);
+      const stats = calculateTierStatistics(50000, 1000);
       expect(stats.currentTier?.name).toBe('Silver');
       expect(stats.nextTier?.name).toBe('Gold');
       expect(stats.pointsNeeded).toBe(50000);
@@ -86,7 +88,7 @@ describe('TierEngine - Tier Calculation & Progression', () => {
     });
 
     it('handles exactly 100,000 PTS: Gold becomes Current', () => {
-      const stats = calculateTierStatistics(100000);
+      const stats = calculateTierStatistics(100000, 1000);
       expect(stats.currentTier?.name).toBe('Gold');
       expect(stats.nextTier?.name).toBe('Platinum');
       expect(stats.pointsNeeded).toBe(150000);
@@ -99,7 +101,7 @@ describe('TierEngine - Tier Calculation & Progression', () => {
     });
 
     it('handles 124,500 PTS: user specification example', () => {
-      const stats = calculateTierStatistics(124500);
+      const stats = calculateTierStatistics(124500, 1000);
       expect(stats.lifetimePoints).toBe(124500);
       expect(stats.cashValue).toBe(124.5);
       expect(stats.currentTier?.name).toBe('Gold');
@@ -118,7 +120,7 @@ describe('TierEngine - Tier Calculation & Progression', () => {
     });
 
     it('handles exactly 250,000 PTS: Platinum becomes Current', () => {
-      const stats = calculateTierStatistics(250000);
+      const stats = calculateTierStatistics(250000, 1000);
       expect(stats.currentTier?.name).toBe('Platinum');
       expect(stats.nextTier?.name).toBe('Legend');
       expect(stats.pointsNeeded).toBe(250000);
@@ -130,7 +132,7 @@ describe('TierEngine - Tier Calculation & Progression', () => {
     });
 
     it('handles exactly 500,000 PTS: Legend becomes Current, no next tier', () => {
-      const stats = calculateTierStatistics(500000);
+      const stats = calculateTierStatistics(500000, 1000);
       expect(stats.currentTier?.name).toBe('Legend');
       expect(stats.nextTier).toBeNull();
       expect(stats.pointsNeeded).toBe(0);
@@ -144,7 +146,7 @@ describe('TierEngine - Tier Calculation & Progression', () => {
     });
 
     it('handles above 500,000 PTS (e.g. 750,000 PTS): Legend remains Current, progress bar hidden', () => {
-      const stats = calculateTierStatistics(750000);
+      const stats = calculateTierStatistics(750000, 1000);
       expect(stats.currentTier?.name).toBe('Legend');
       expect(stats.nextTier).toBeNull();
       expect(stats.pointsNeeded).toBe(0);
@@ -154,7 +156,7 @@ describe('TierEngine - Tier Calculation & Progression', () => {
     });
 
     it('handles negative or invalid values gracefully', () => {
-      const stats = calculateTierStatistics(-500);
+      const stats = calculateTierStatistics(-500, 1000);
       expect(stats.lifetimePoints).toBe(0);
       expect(stats.currentTier).toBeNull();
       expect(stats.nextTier?.name).toBe('Bronze');

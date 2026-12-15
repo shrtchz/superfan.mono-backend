@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { firstValueFrom } from 'rxjs';
+import { prisma } from '../../prisma/prisma';
 
 @Injectable()
 export class ExchangeRateService {
@@ -11,78 +12,114 @@ export class ExchangeRateService {
 
   constructor(private readonly httpService: HttpService) {}
 
-  /**
-   * Fetches NGN to USDC/USDT conversion rates from Coingecko
-   * Falls back to config value if API fails
-   */
-  async getNairaToUSDCRate(fallbackRate: number = 1600): Promise<number> {
+  async getNairaToUSDCRate(fallbackRate?: number): Promise<number> {
     return this.getRate('usdc', fallbackRate);
   }
 
-  async getNairaToUSDTRate(fallbackRate: number = 1600): Promise<number> {
+  async getNairaToUSDTRate(fallbackRate?: number): Promise<number> {
     return this.getRate('usdt', fallbackRate);
   }
 
-  /**
-   * Generic method to fetch currency conversion rates
-   * @param currency - The target currency (e.g., 'usdc', 'usdt')
-   * @param fallbackRate - Fallback rate if API call fails
-   * @returns Exchange rate (NGN per 1 unit of target currency)
-   */
-  private async getRate(currency: string, fallbackRate: number): Promise<number> {
-    const cacheKey = currency.toLowerCase();
+  private async getRate(currency: string, fallbackRate?: number): Promise<number> {
+    const normalizedCurrency = currency.toLowerCase();
 
-    // Check cache
-    const cached = this.rateCache.get(cacheKey);
+    const storedRate = await this.getStoredRate(normalizedCurrency);
+    if (storedRate > 0) {
+      return storedRate;
+    }
+
+    const cached = this.rateCache.get(normalizedCurrency);
     if (cached && Date.now() - cached.timestamp < this.CACHE_DURATION_MS) {
-      this.logger.debug(`Using cached rate for ${currency}: ${cached.rate}`);
       return cached.rate;
     }
 
-    try {
-      // Map common symbol to Coingecko ID
-      const coinId = this.getCoinId(currency);
-      if (!coinId) {
-        this.logger.warn(`Unknown currency: ${currency}, using fallback rate: ${fallbackRate}`);
-        return fallbackRate;
-      }
-
-      // Fetch from Coingecko
-      const response = await firstValueFrom(
-        this.httpService.get(`${this.COINGECKO_API_URL}/simple/price`, {
-          params: {
-            ids: coinId,
-            vs_currencies: 'ngn',
-          },
-        }),
-      );
-
-      const rate = response.data?.[coinId]?.ngn;
-
-      if (!rate) {
-        this.logger.warn(
-          `No rate found for ${currency} in Coingecko response, using fallback: ${fallbackRate}`,
+    const coinId = this.getCoinId(normalizedCurrency);
+    if (coinId) {
+      try {
+        const response = await firstValueFrom(
+          this.httpService.get(`${this.COINGECKO_API_URL}/simple/price`, {
+            params: {
+              ids: coinId,
+              vs_currencies: 'ngn',
+            },
+          }),
         );
-        return fallbackRate;
+        const rate = Number(response.data?.[coinId]?.ngn);
+        if (Number.isFinite(rate) && rate > 0) {
+          this.rateCache.set(normalizedCurrency, { rate, timestamp: Date.now() });
+          return rate;
+        }
+        this.logger.warn(`No valid ${normalizedCurrency} rate in Coingecko response`);
+      } catch (error) {
+        this.logger.error(
+          `Failed to fetch ${normalizedCurrency} rate from Coingecko: ${error?.message}`,
+        );
       }
-
-      // Cache the rate
-      this.rateCache.set(cacheKey, { rate, timestamp: Date.now() });
-      this.logger.log(`Fetched ${currency} rate: ${rate} NGN per unit`);
-
-      return rate;
-    } catch (error) {
-      this.logger.error(
-        `Failed to fetch ${currency} rate from Coingecko: ${error?.message}`,
-      );
-      // Return fallback rate if API call fails
-      return fallbackRate;
+    } else {
+      this.logger.warn(`Unknown currency: ${normalizedCurrency}`);
     }
+
+    const configuredFallback = this.resolveFallbackRate(normalizedCurrency, fallbackRate);
+    if (configuredFallback > 0) {
+      this.logger.warn(
+        `Using configured fallback ${normalizedCurrency} rate: ${configuredFallback} NGN per unit`,
+      );
+      return configuredFallback;
+    }
+
+    this.logger.error(`No exchange rate available for ${normalizedCurrency}`);
+    return 0;
   }
 
-  /**
-   * Maps currency symbols to Coingecko coin IDs
-   */
+  private async getStoredRate(currency: string): Promise<number> {
+    const fromCurrencies =
+      currency === 'usd' ? ['USD'] : [currency.toUpperCase(), 'USD'];
+
+    for (const fromCurrency of fromCurrencies) {
+      try {
+        const row = await prisma.exchangeRate.findFirst({
+          where: {
+            fromCurrency: { equals: fromCurrency, mode: 'insensitive' },
+            toCurrency: { equals: 'NGN', mode: 'insensitive' },
+            rate: { gt: 0 },
+          },
+          orderBy: { updatedAt: 'desc' },
+        });
+        const rate = Number(row?.rate);
+        if (Number.isFinite(rate) && rate > 0) {
+          return rate;
+        }
+      } catch (error) {
+        this.logger.error(
+          `Failed to read ${fromCurrency}->NGN exchange rate from database: ${error?.message}`,
+        );
+        break;
+      }
+    }
+
+    return 0;
+  }
+
+  private resolveFallbackRate(currency: string, override?: number): number {
+    if (typeof override === 'number' && Number.isFinite(override) && override > 0) {
+      return override;
+    }
+
+    const envKeys: Record<string, string[]> = {
+      usdc: ['NGN_USDC_FALLBACK_RATE', 'NGN_USD_FALLBACK_RATE'],
+      usdt: ['NGN_USDT_FALLBACK_RATE', 'NGN_USD_FALLBACK_RATE'],
+      usd: ['NGN_USD_FALLBACK_RATE'],
+    };
+    for (const key of envKeys[currency] ?? []) {
+      const value = Number(process.env[key]);
+      if (Number.isFinite(value) && value > 0) {
+        return value;
+      }
+    }
+
+    return 0;
+  }
+
   private getCoinId(currency: string): string | null {
     const mapping: Record<string, string> = {
       usdc: 'usd-coin',
@@ -94,9 +131,6 @@ export class ExchangeRateService {
     return mapping[currency.toLowerCase()] || null;
   }
 
-  /**
-   * Clear cache (useful for testing or manual refresh)
-   */
   clearCache(): void {
     this.rateCache.clear();
     this.logger.log('Exchange rate cache cleared');

@@ -1,19 +1,19 @@
 export enum QuestionPreference {
+  Q5 = 'Q5',
+  Q10 = 'Q10',
+  Q15 = 'Q15',
+  Q20 = 'Q20',
   Q25 = 'Q25',
-  Q50 = 'Q50',
-  Q100 = 'Q100',
-  Q200 = 'Q200',
-  Q400 = 'Q400',
-  Q1000 = 'Q1000',
+  Q30 = 'Q30',
 }
 
 export enum TimePreference {
   T5 = 'T5',
+  T10 = 'T10',
   T15 = 'T15',
+  T20 = 'T20',
+  T25 = 'T25',
   T30 = 'T30',
-  T45 = 'T45',
-  T60 = 'T60',
-  UNLIMITED = 'UNLIMITED',
 }
 
 export enum LanguagePreference {
