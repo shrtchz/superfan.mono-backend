@@ -18,6 +18,7 @@ import { ClerkService } from '../common/clerk/clerk.service';
 import { MailService } from '../mail/mail.service';
 import { prisma } from '../prisma/prisma';
 import { TaskService } from "../tasks/tasks.service";
+import { ActivityType } from '../common/enums/task.enum';
 import { SubAdminDto } from '../user/dto/auth.dto';
 import { AdminAccessChangeService } from '../notification/admin-access-change.service';
 
@@ -1313,10 +1314,20 @@ export class AdminService {
           });
       }
 
+      const closedAdminUsername =
+        user.username || user.firstName || `admin_${adminId}`;
+      const closedAdminEmail = user.email || '';
+
       const result = await prisma.$transaction(async (tx) => {
         const changedBy = await tx.user.findUnique({
           where: { id: changedById },
-          select: { id: true, firstName: true, lastName: true, username: true },
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            username: true,
+            roleName: true,
+          },
         });
         if (!changedBy) {
           throw new NotFoundException('Changing admin not found');
@@ -1364,13 +1375,46 @@ export class AdminService {
                   ) ?? [],
                 permissionsAfter: [],
                 changedAt: new Date(),
+                accountClosed: true,
               })
             : [];
 
-        return { notifications };
+        return {
+          notifications,
+          activity: {
+            actorId: user.id,
+            actorName: closedAdminUsername,
+            actorEmail: closedAdminEmail,
+            metadata: {
+              label: 'Admin account closed:',
+              event: 'admin_account_closed',
+              target_username: closedAdminUsername,
+              closed_by_username:
+                changedBy.username || changedBy.firstName || `admin_${changedBy.id}`,
+              closed_by_role:
+                String(changedBy.roleName || '').toLowerCase() === 'superadmin'
+                  ? 'Super Admin'
+                  : 'Admin',
+              closed: true,
+            },
+          },
+        };
       });
 
       await this.accessChangeService.publish(result.notifications);
+      if (result.activity) {
+        try {
+          await this.taskService.logActivity({
+            type: ActivityType.admin_account_closed,
+            ...result.activity,
+          });
+        } catch (activityError) {
+          console.error(
+            '[deleteAdmin] Failed to log admin account closure activity:',
+            activityError,
+          );
+        }
+      }
       return { message: 'Admin deleted successfully' };
     } catch (error) {
       throw error;

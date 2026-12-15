@@ -7,6 +7,7 @@ import { TaskService } from '../tasks/tasks.service';
 import { PointsConversionUtil } from '../common/utils/points-conversion.util';
 import { prisma } from '../prisma/prisma';
 import { AdminAccessChangeService } from '../notification/admin-access-change.service';
+import { ActivityType } from '../common/enums/task.enum';
 
 // Mock dependencies
 jest.mock('../prisma/prisma', () => ({
@@ -82,6 +83,7 @@ describe('AdminService - inviteAdmin & access levels', () => {
     };
     taskService = {
       subadminRegistered: jest.fn().mockResolvedValue(true),
+      logActivity: jest.fn().mockResolvedValue({ id: 1 }),
     };
     pointsConversionUtil = {
       getConversionRateDetails: jest.fn(),
@@ -533,6 +535,69 @@ describe('AdminService - inviteAdmin & access levels', () => {
       await expect(service.acceptExistingUserInvite('tok_expired')).rejects.toThrow(
         ForbiddenException,
       );
+    });
+  });
+
+  describe('8. Closed Admin Activity', () => {
+    it('logs an admin account closure with the closing super admin details', async () => {
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+        id: 12,
+        firstName: 'Tunde',
+        lastName: 'Akin',
+        username: 'odofin',
+        email: 'abamoda8j@protonmail.com',
+        roleName: 'subadmin',
+        clerkUserId: null,
+        admin: null,
+        subAdmin: { subAdminPermissions: [{ permissionId: 1 }] },
+      });
+
+      const txMock = {
+        user: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 3,
+            firstName: 'Babat',
+            lastName: 'Ojo',
+            username: 'babat',
+            roleName: 'superadmin',
+          }),
+          update: jest.fn().mockResolvedValue({ roleName: 'deleted' }),
+        },
+        subAdmin: { deleteMany: jest.fn() },
+        admin: { deleteMany: jest.fn() },
+        userCard: { deleteMany: jest.fn() },
+        userDevice: { deleteMany: jest.fn() },
+      };
+      (prisma.$transaction as jest.Mock).mockImplementation(async (cb) => cb(txMock));
+      const accessChangeService = (service as any).accessChangeService;
+      accessChangeService.record = jest.fn().mockResolvedValue([]);
+      accessChangeService.publish = jest.fn().mockResolvedValue(undefined);
+
+      await expect(service.deleteAdmin(12, 3)).resolves.toEqual({
+        message: 'Admin deleted successfully',
+      });
+
+      expect(accessChangeService.record).toHaveBeenCalledWith(
+        txMock,
+        expect.objectContaining({
+          accountClosed: true,
+          roleAfter: 'deleted',
+        }),
+      );
+      expect(taskService.logActivity).toHaveBeenCalledWith({
+        type: ActivityType.admin_account_closed,
+        actorId: 12,
+        actorName: 'odofin',
+        actorEmail: 'abamoda8j@protonmail.com',
+        metadata: {
+          label: 'Admin account closed:',
+          event: 'admin_account_closed',
+          target_username: 'odofin',
+          closed_by_username: 'babat',
+          closed_by_role: 'Super Admin',
+          closed: true,
+        },
+      });
     });
   });
 });

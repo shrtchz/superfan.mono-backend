@@ -23,6 +23,7 @@ export interface AdminAccessChange {
   permissionsBefore: number[];
   permissionsAfter: number[];
   changedAt: Date;
+  accountClosed?: boolean;
 }
 
 @Injectable()
@@ -104,8 +105,15 @@ export class AdminAccessChangeService {
     const addedNames = added.map((id) => nameById.get(id) ?? `Permission ${id}`);
     const removedNames = removed.map((id) => nameById.get(id) ?? `Permission ${id}`);
     const direction = this.titleDirection(roleBefore, roleAfter, added, removed);
-    const title = `Admin access ${direction}`;
-    const message = `${this.shortName(change.changedBy)} changed ${this.shortName(change.target)} from ${roleBefore} to ${roleAfter}`;
+    const targetUsername = String(change.target.username || '').trim();
+    const changedByUsername = String(change.changedBy.username || '').trim();
+    const isAccountClosure = Boolean(change.accountClosed);
+    const title = isAccountClosure
+      ? 'Admin account closed'
+      : `Admin access ${direction}`;
+    const message = isAccountClosure
+      ? `@${targetUsername}'s admin access was removed by @${changedByUsername}`
+      : `${this.shortName(change.changedBy)} changed ${this.shortName(change.target)} from ${roleBefore} to ${roleAfter}`;
     const data: Prisma.InputJsonObject = {
       target_admin_id: change.target.id,
       changed_by_id: change.changedBy.id,
@@ -116,6 +124,11 @@ export class AdminAccessChangeService {
       permissions_added_names: addedNames,
       permissions_removed_names: removedNames,
       changed_at: change.changedAt.toISOString(),
+      target_username: targetUsername,
+      changed_by_username: changedByUsername,
+      ...(isAccountClosure
+        ? { account_closed: true, account_type: 'admin' }
+        : {}),
     };
 
     await tx.adminAccessAudit.create({

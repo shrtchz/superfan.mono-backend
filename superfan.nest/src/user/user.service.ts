@@ -43,6 +43,7 @@ import {
 } from './daily-streak';
 import { calculateTierStatistics, TierStatisticsResponse } from './tier-engine';
 import { TaskService } from '../tasks/tasks.service';
+import { ActivityType } from '../common/enums/task.enum';
 import { WalletService } from '../wallet/wallet.service';
 import {
   AuthDto,
@@ -3673,6 +3674,57 @@ async sweepExpiredSubscriptions(): Promise<number> {
     }
   }
 
+  private async notifyAdmins(
+    title: string,
+    message: string,
+    type: string,
+    data?: Prisma.InputJsonValue,
+  ) {
+    try {
+      const admins = await prisma.user.findMany({
+        where: { roleName: { in: ['superadmin', 'subadmin'] } },
+        select: { id: true },
+      });
+      await Promise.all(
+        admins.map((admin) =>
+          this.notificationService.createNotification(
+            admin.id,
+            title,
+            message,
+            type,
+            undefined,
+            undefined,
+            data,
+          ),
+        ),
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to notify admins for ${type}: ${
+          error instanceof Error ? error.message : error
+        }`,
+      );
+    }
+  }
+
+  private async logModerationActivity(activity: {
+    type: ActivityType;
+    actorId?: number;
+    actorName: string;
+    actorEmail: string;
+    metadata: Record<string, any>;
+  }) {
+    try {
+      await this.taskService.logActivity(activity);
+    } catch (error) {
+      this.logger.error(
+        `Failed to log ${activity.type} activity: ${
+          error instanceof Error ? error.message : error
+        }`,
+      );
+    }
+  }
+
   async banClient(
     id: number,
     banReason: string,
@@ -3696,6 +3748,17 @@ async sweepExpiredSubscriptions(): Promise<number> {
       if (!existingUser) {
         throw new NotFoundException('User not found');
       }
+
+      const actingAdmin = await prisma.user.findUnique({
+        where: { id: creatorId },
+        select: { id: true, username: true, firstName: true },
+      });
+      const adminUsername =
+        actingAdmin?.username || actingAdmin?.firstName || `admin_${creatorId}`;
+      const targetUsername =
+        existingUser.username || existingUser.firstName || `user_${id}`;
+      const targetEmail = existingUser.email || '';
+      const reason = String(banReason || '').trim();
 
       // 3. Update user (ban)
       const user = await prisma.user.update({
@@ -3764,6 +3827,36 @@ async sweepExpiredSubscriptions(): Promise<number> {
         ]),
       ]);
 
+      await this.notifyAdmins(
+        'User banned',
+        `Admin @${adminUsername} banned @${targetUsername}`,
+        'client_account_banned',
+        {
+          event: 'client_banned',
+          account_type: 'client',
+          banned_by_username: adminUsername,
+          actor_username: adminUsername,
+          admin_username: adminUsername,
+          target_username: targetUsername,
+          ...(reason ? { reason } : {}),
+        },
+      );
+      await this.logModerationActivity({
+        type: ActivityType.client_account_banned,
+        actorId: id,
+        actorName: targetUsername,
+        actorEmail: targetEmail,
+        metadata: {
+          label: 'Client banned:',
+          event: 'client_banned',
+          target_username: targetUsername,
+          banned_by_username: adminUsername,
+          actor_username: adminUsername,
+          ...(reason ? { reason } : {}),
+          mask_email: true,
+        },
+      });
+
       return {
         message: 'Client banned successfully',
         data: user,
@@ -3824,6 +3917,7 @@ async sweepExpiredSubscriptions(): Promise<number> {
           firstName: true,
           lastName: true,
           username: true,
+          email: true,
           isBanned: true,
         },
       });
@@ -3836,6 +3930,16 @@ async sweepExpiredSubscriptions(): Promise<number> {
       if (!existingUser.isBanned) {
         throw new BadRequestException('User is not banned');
       }
+
+      const actingAdmin = await prisma.user.findUnique({
+        where: { id: creatorId },
+        select: { id: true, username: true, firstName: true },
+      });
+      const adminUsername =
+        actingAdmin?.username || actingAdmin?.firstName || `admin_${creatorId}`;
+      const targetUsername =
+        existingUser.username || existingUser.firstName || `user_${id}`;
+      const targetEmail = existingUser.email || '';
 
       // 3. Update user (unban)
       const user = await prisma.user.update({
@@ -3866,6 +3970,33 @@ async sweepExpiredSubscriptions(): Promise<number> {
         title: 'User Unbanned',
         description: `${unbanReason}`,
         submittedBy: 'ADMIN',
+      });
+
+      await this.notifyAdmins(
+        'User unbanned',
+        `Admin @${adminUsername} restored @${targetUsername}'s access`,
+        'client_account_unbanned',
+        {
+          event: 'client_unbanned',
+          account_type: 'client',
+          unbanned_by_username: adminUsername,
+          actor_username: adminUsername,
+          admin_username: adminUsername,
+          target_username: targetUsername,
+        },
+      );
+      await this.logModerationActivity({
+        type: ActivityType.client_account_unbanned,
+        actorId: id,
+        actorName: targetUsername,
+        actorEmail: targetEmail,
+        metadata: {
+          label: 'Client unbanned:',
+          event: 'client_unbanned',
+          target_username: targetUsername,
+          actor_username: adminUsername,
+          mask_email: true,
+        },
       });
 
       return {
@@ -3980,7 +4111,7 @@ async sweepExpiredSubscriptions(): Promise<number> {
     }
   }
 
-  async deleteUser(id: number, password?: string) {
+  async deleteUser(id: number, password?: string, adminActorId?: number) {
     try {
       const user = await prisma.user.findUnique({
         where: { id: id },
@@ -3994,6 +4125,20 @@ async sweepExpiredSubscriptions(): Promise<number> {
           throw new ForbiddenException('Current password is incorrect');
         }
       }
+
+      const closingAdmin =
+        adminActorId && adminActorId !== id
+          ? await prisma.user.findUnique({
+              where: { id: adminActorId },
+              select: { id: true, username: true, firstName: true },
+            })
+          : null;
+      const closingAdminUsername =
+        closingAdmin?.username || closingAdmin?.firstName || '';
+      const closedUserUsername =
+        user.username || user.firstName || `user_${id}`;
+      const closedUserEmail = user.email || '';
+      const closedUserRole = String(user.roleName || '').toLowerCase();
 
       // 1. Revoke access from Clerk
       if (user.clerkUserId && this.clerkService) {
@@ -4036,6 +4181,48 @@ async sweepExpiredSubscriptions(): Promise<number> {
           verificationCode: null,
         },
       });
+
+      if (closingAdminUsername && closedUserRole === 'client') {
+        await this.notifyAdmins(
+          'Account closed',
+          `Admin @${closingAdminUsername} closed @${closedUserUsername}'s client account`,
+          'client_account_closed',
+          {
+            account_closed: true,
+            account_type: 'client',
+            closed_by_username: closingAdminUsername,
+            actor_username: closingAdminUsername,
+            target_username: closedUserUsername,
+          },
+        );
+      } else if (!closingAdminUsername && closedUserRole === 'client') {
+        await this.notifyAdmins(
+          'Account closed by user',
+          `@${closedUserUsername} closed their own client account`,
+          'client_account_closed_by_user',
+          {
+            account_closed: true,
+            account_type: 'client',
+            target_username: closedUserUsername,
+            username: closedUserUsername,
+            actor_username: closedUserUsername,
+            closed_by: 'user',
+          },
+        );
+        await this.logModerationActivity({
+          type: ActivityType.client_account_closed,
+          actorId: id,
+          actorName: closedUserUsername,
+          actorEmail: closedUserEmail,
+          metadata: {
+            label: 'Client account closed:',
+            event: 'client_account_closed',
+            target_username: closedUserUsername,
+            closed_by: 'user',
+            mask_email: true,
+          },
+        });
+      }
 
       return { message: 'User deleted successfully' };
     } catch (error) {

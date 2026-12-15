@@ -1167,6 +1167,10 @@ enum ActivityType {
   content_approved
   report_submitted
   subadmin_registered
+  admin_account_closed
+  client_account_closed
+  client_account_banned
+  client_account_unbanned
   credit
   debit
 }

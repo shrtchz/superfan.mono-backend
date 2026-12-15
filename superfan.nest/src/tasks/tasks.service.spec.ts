@@ -2,12 +2,16 @@ import { BadRequestException, ForbiddenException, NotFoundException } from '@nes
 import { TaskService } from './tasks.service';
 import { TaskChatGateway } from './tasks.gateway';
 import { prisma } from '../prisma/prisma';
-import { TaskPriority, TaskStatus } from '../common/enums/task.enum';
+import { TaskPriority, TaskStatus, ActivityType } from '../common/enums/task.enum';
 
 jest.mock('../prisma/prisma', () => ({
   prisma: {
     user: {
       findUnique: jest.fn(),
+      findMany: jest.fn(),
+    },
+    activityMonitor: {
+      findMany: jest.fn(),
     },
     task: {
       create: jest.fn(),
@@ -69,6 +73,100 @@ describe('TaskService', () => {
       cronService,
       pointsConversionUtil,
     );
+  });
+
+  describe('getRecentActivities', () => {
+    it('preserves the closed admin username and masks the deleted admin email', async () => {
+      (prisma.activityMonitor.findMany as jest.Mock).mockResolvedValueOnce([
+        {
+          id: 9,
+          type: ActivityType.admin_account_closed,
+          actorId: 12,
+          actorName: 'odofin',
+          actorEmail: 'abamoda8j@protonmail.com',
+          metadata: {
+            label: 'Admin account closed:',
+            event: 'admin_account_closed',
+            closed_by_username: 'babat',
+            closed_by_role: 'Super Admin',
+            closed: true,
+          },
+          createdAt: new Date('2026-12-11T12:00:00.000Z'),
+        },
+      ]);
+      (prisma.user.findMany as jest.Mock).mockResolvedValueOnce([
+        { id: 12, isDeleted: true },
+      ]);
+
+      const [activity] = await service.getRecentActivities();
+
+      expect(activity.actorName).toBe('odofin');
+      expect(activity.actorEmail).toBe('a***j@protonmail.com');
+      expect(activity.metadata).toMatchObject({
+        label: 'Admin account closed:',
+        closed_by_username: 'babat',
+        closed_by_role: 'Super Admin',
+        closed: true,
+      });
+    });
+
+    it('preserves self-closed client usernames while masking their email', async () => {
+      (prisma.activityMonitor.findMany as jest.Mock).mockResolvedValueOnce([
+        {
+          id: 10,
+          type: ActivityType.client_account_closed,
+          actorId: 21,
+          actorName: 'abamoda8',
+          actorEmail: 'abamoda8j@protonmail.com',
+          metadata: {
+            label: 'Client account closed:',
+            event: 'client_account_closed',
+            target_username: 'abamoda8',
+            closed_by: 'user',
+            mask_email: true,
+          },
+          createdAt: new Date('2026-12-11T12:00:00.000Z'),
+        },
+      ]);
+      (prisma.user.findMany as jest.Mock).mockResolvedValueOnce([
+        { id: 21, isDeleted: true },
+      ]);
+
+      const [activity] = await service.getRecentActivities();
+
+      expect(activity.actorName).toBe('abamoda8');
+      expect(activity.actorEmail).toBe('a***j@protonmail.com');
+      expect((activity as any).isActorDeleted).toBe(true);
+    });
+
+    it('masks emails for active banned and unbanned client activities', async () => {
+      (prisma.activityMonitor.findMany as jest.Mock).mockResolvedValueOnce([
+        {
+          id: 11,
+          type: ActivityType.client_account_banned,
+          actorId: 22,
+          actorName: 'tola',
+          actorEmail: 'tola@example.com',
+          metadata: {
+            label: 'Client banned:',
+            event: 'client_banned',
+            target_username: 'tola',
+            banned_by_username: 'mod_ada',
+            reason: 'Spam',
+            mask_email: true,
+          },
+          createdAt: new Date('2026-12-11T12:00:00.000Z'),
+        },
+      ]);
+      (prisma.user.findMany as jest.Mock).mockResolvedValueOnce([
+        { id: 22, isDeleted: false },
+      ]);
+
+      const [activity] = await service.getRecentActivities();
+
+      expect(activity.actorName).toBe('tola');
+      expect(activity.actorEmail).toBe('t***a@example.com');
+    });
   });
 
   describe('createTask', () => {

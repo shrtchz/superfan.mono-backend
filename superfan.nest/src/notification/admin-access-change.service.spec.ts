@@ -153,4 +153,60 @@ describe('AdminAccessChangeService', () => {
     });
     expect(tx.adminAccessAudit.create).toHaveBeenCalledTimes(1);
   });
+
+  it('uses explicit admin/owner usernames when an admin account is closed', async () => {
+    const savedNotifications: Array<Record<string, unknown>> = [];
+    const tx = {
+      permission: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      adminAccessAudit: {
+        create: jest.fn().mockResolvedValue({ id: 1 }),
+      },
+      user: {
+        findMany: jest.fn().mockResolvedValue([{ id: 3 }]),
+      },
+      notification: {
+        create: jest.fn(({ data }) => {
+          savedNotifications.push(data);
+          return Promise.resolve({ id: savedNotifications.length, ...data });
+        }),
+      },
+    } as unknown as Prisma.TransactionClient;
+    const service = new AdminAccessChangeService({} as NotificationGateway);
+
+    await service.record(tx, {
+      target: {
+        id: 12,
+        firstName: 'Tunde',
+        lastName: 'Akin',
+        username: 'tunde',
+        roleName: 'subadmin',
+      },
+      changedBy: {
+        id: 3,
+        firstName: 'Ada',
+        lastName: 'Okafor',
+        username: 'ada',
+      },
+      roleBefore: 'subadmin',
+      roleAfter: 'deleted',
+      permissionsBefore: [1],
+      permissionsAfter: [],
+      changedAt: new Date('2026-12-07T12:00:00.000Z'),
+      accountClosed: true,
+    });
+
+    expect(savedNotifications[0]).toMatchObject({
+      title: 'Admin account closed',
+      message: "@tunde's admin access was removed by @ada",
+      type: 'admin_access_downgraded:high',
+      data: {
+        target_username: 'tunde',
+        changed_by_username: 'ada',
+        account_closed: true,
+        account_type: 'admin',
+      },
+    });
+  });
 });
