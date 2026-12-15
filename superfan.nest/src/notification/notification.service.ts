@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../prisma/prisma';
 import { NotificationGateway } from './notification.gateway';
 import type { AccountBannedPayload } from '../common/auth/account-ban';
+import { PointsConversionUtil } from '../common/utils/points-conversion.util';
 
 /**
  * Central catalogue of backend notification triggers.
@@ -99,7 +100,10 @@ export type NotificationTrigger =
 
 @Injectable()
 export class NotificationService {
-  constructor(private gateway: NotificationGateway) {}
+  constructor(
+    private gateway: NotificationGateway,
+    private readonly pointsConversionUtil: PointsConversionUtil,
+  ) {}
 
   private sanitizeText(value: string) {
     return String(value ?? '')
@@ -208,30 +212,41 @@ export class NotificationService {
     return this.gateway.kickUserForBan(userId, payload);
   }
 
+  private formatNairaValue(amount: number): string {
+    const safeAmount = Number.isFinite(amount) && amount > 0 ? amount : 0;
+    return safeAmount.toLocaleString('en-US', {
+      minimumFractionDigits: Number.isInteger(safeAmount) ? 0 : 2,
+      maximumFractionDigits: 2,
+    });
+  }
+
   async referralSignupBonus(referrerId: number, refereeUsername: string) {
+    const nairaAmount = await this.pointsConversionUtil.pointsToNaira(20000);
     return this.notify(
       referrerId,
       NotificationTriggers.REFERRAL_SIGNUP_BONUS,
       'Referral Bonus - Sign up',
-      `₦20 Earned! @${String(refereeUsername || "").replace(/^@/, "").trim()} signed up with your referral code.`,
+      `₦${this.formatNairaValue(nairaAmount)} Earned! @${String(refereeUsername || "").replace(/^@/, "").trim()} signed up with your referral code.`,
     );
   }
 
   async referralFirstTestBonus(referrerId: number, refereeUsername: string) {
+    const nairaAmount = await this.pointsConversionUtil.pointsToNaira(10000);
     return this.notify(
       referrerId,
       NotificationTriggers.REFERRAL_FIRST_TEST_BONUS,
       'Referral Bonus - First Test',
-      `₦10 More! @${String(refereeUsername || "").replace(/^@/, "").trim()} completed their first test.`,
+      `₦${this.formatNairaValue(nairaAmount)} More! @${String(refereeUsername || "").replace(/^@/, "").trim()} completed their first test.`,
     );
   }
 
   async refereeSignupBonus(newUserId: number) {
+    const nairaAmount = await this.pointsConversionUtil.pointsToNaira(20000);
     return this.notify(
       newUserId,
       NotificationTriggers.REFEREE_SIGNUP_BONUS,
       'Welcome Bonus!',
-      'You earned ₦20 for joining with a referral code.',
+      `You earned ₦${this.formatNairaValue(nairaAmount)} for joining with a referral code.`,
     );
   }
 
@@ -631,9 +646,12 @@ export class NotificationService {
   }
 
   async adRewardCredited(userId: number, amountNaira?: number) {
-    const formattedAmount = typeof amountNaira === 'number' && Number.isFinite(amountNaira)
-      ? (Number.isInteger(amountNaira) ? String(amountNaira) : amountNaira.toFixed(2))
-      : '1';
+    let amount = amountNaira;
+    if (typeof amount !== 'number' || !Number.isFinite(amount)) {
+      const adsRate = await this.pointsConversionUtil.getConversionRate('ads');
+      amount = await this.pointsConversionUtil.pointsToNaira(adsRate, 'ads');
+    }
+    const formattedAmount = this.formatNairaValue(amount);
     return this.notify(
       userId,
       NotificationTriggers.AD_REWARD_CREDITED,
@@ -766,13 +784,18 @@ export class NotificationService {
     return { sent: userIds.length };
   }
 
-  async manualCreditApplied(userId: number, amountNaira = 2) {
-    const msg = `₦${amountNaira} added from a recent live quiz.`;
+  async manualCreditApplied(userId: number, amountNaira?: number) {
+    const amount = typeof amountNaira === 'number' && Number.isFinite(amountNaira) ? amountNaira : 0;
+    const msg = `₦${this.formatNairaValue(amount)} added from a recent live quiz.`;
     return this.notify(userId, NotificationTriggers.MANUAL_CREDIT_APPLIED, msg, msg);
   }
 
-  async midQuizAdPoints(userId: number, points = 200) {
-    const msg = `+${points} PTS added to your score.`;
+  async midQuizAdPoints(userId: number, points?: number) {
+    const resolvedPoints =
+      typeof points === 'number' && Number.isFinite(points) && points > 0
+        ? points
+        : await this.pointsConversionUtil.getConversionRate('ads');
+    const msg = `+${resolvedPoints} PTS added to your score.`;
     return this.notify(userId, NotificationTriggers.MID_QUIZ_AD_POINTS, msg, msg);
   }
 

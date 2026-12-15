@@ -288,7 +288,7 @@ export class NotificationController {
   @Post('/triggers/mid-quiz-ad-points')
   @HttpCode(HttpStatus.OK)
   triggerMidQuizAd(@Body() body: { userId: number; points?: number }) {
-    return this.notificationService.midQuizAdPoints(body.userId, body.points ?? 200);
+    return this.notificationService.midQuizAdPoints(body.userId, body.points);
   }
   @UseGuards(RoleGuard)
   @Roles(Role.superadmin, Role.subadmin)

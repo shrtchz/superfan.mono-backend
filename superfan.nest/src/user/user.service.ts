@@ -872,23 +872,35 @@ export class UserService {
   ): Promise<any> {
     const questionMap = {
       '5': 'Q5',
+      '10': 'Q10',
+      '15': 'Q15',
+      '20': 'Q20',
       '25': 'Q25',
-      '50': 'Q50',
-      '100': 'Q100',
-      '200': 'Q200',
-      '400': 'Q400',
-      '1000': 'Q1000',
+      '30': 'Q30',
     } as const;
 
     const timeMap = {
       '5': 'T5',
+      '10': 'T10',
       '15': 'T15',
+      '20': 'T20',
+      '25': 'T25',
       '30': 'T30',
-      '45': 'T45',
-      '60': 'T60',
-      unlimited: 'UNLIMITED',
-      timefree: 'UNLIMITED',
     } as const;
+
+    const questionCountNum = Number.parseInt(dto.questionPreference, 10);
+    const durationMinutesNum = Number.parseInt(dto.timePreference, 10);
+    const totalSeconds = durationMinutesNum * 60;
+    if (
+      !(dto.questionPreference in questionMap) ||
+      !(dto.timePreference in timeMap) ||
+      totalSeconds < questionCountNum * 24 ||
+      totalSeconds > questionCountNum * 60
+    ) {
+      throw new BadRequestException(
+        'Time limit must allow 24–60 seconds per question for the selected question count',
+      );
+    }
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -2053,7 +2065,8 @@ async getCard(userId: number): Promise<any> {
     });
 
     const points = totalPoints._sum.points || 0;
-    const tierStats = calculateTierStatistics(points);
+    const pointsPerNaira = await this.pointsConversionUtil.getConversionRate();
+    const tierStats = calculateTierStatistics(points, pointsPerNaira);
 
     return {
       totalPoints: points,
@@ -2076,7 +2089,8 @@ async getCard(userId: number): Promise<any> {
     });
 
     const points = totalPoints._sum.points || 0;
-    return calculateTierStatistics(points);
+    const pointsPerNaira = await this.pointsConversionUtil.getConversionRate();
+    return calculateTierStatistics(points, pointsPerNaira);
   }
 
   async getQuizEarnings(userId: number) {
@@ -2104,9 +2118,6 @@ async getCard(userId: number): Promise<any> {
           accuracyBonus: true,
           speedBonus: true,
           streakMultiplier: true,
-          adBonuses: true,
-          totalEarninginNaira: true,
-          totalEarning: true,
         },
       });
 
@@ -2115,8 +2126,7 @@ async getCard(userId: number): Promise<any> {
           (q.baseScore || 0) +
           (q.accuracyBonus || 0) +
           (q.speedBonus || 0) +
-          (q.streakMultiplier || 0) +
-          (q.adBonuses || 0);
+          (q.streakMultiplier || 0);
         return sum + pts;
       }, 0);
 
@@ -2167,7 +2177,7 @@ async getCard(userId: number): Promise<any> {
         }
       } catch (err) {
         this.logger.warn(`Failed to fetch USDT rate in getQuizEarnings: ${err?.message}`);
-        totalStablecoin = totalCash > 0 ? totalCash / 1600 : 0;
+        totalStablecoin = 0;
       }
 
       return {

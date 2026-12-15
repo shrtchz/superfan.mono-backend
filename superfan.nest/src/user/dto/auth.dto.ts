@@ -170,10 +170,10 @@ export class UpdateOnboardingDto {
   @IsEnum(['basic', 'intermediate', 'advanced'])
   testLevel: 'basic' | 'intermediate' | 'advanced';
 
-  @IsIn(['5', '25', '50', '100', '200', '400', '1000'])
+  @IsIn(['5', '10', '15', '20', '25', '30'])
   questionPreference: string;
 
-  @IsIn(['5', '15', '30', '45', '60', 'unlimited', 'timefree'])
+  @IsIn(['5', '10', '15', '20', '25', '30'])
   timePreference: string;
 
   @IsOptional()

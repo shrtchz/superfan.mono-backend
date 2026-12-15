@@ -191,8 +191,10 @@ func (s *QuizSessionV2Service) finalizeSession(
 
 		accuracyGain = int(math.Round(float64(baseScore) * (float64(accuracyBonusPercent) / 100.0)))
 		speedGain = int(math.Round(float64(baseScore) * (float64(speedBonusPercent) / 100.0)))
-		adBonusPoints = req.AdBonuses
-		totalPoints = baseScore + accuracyGain + speedGain + adBonusPoints + streakBonus
+		// Mid-quiz ad rewards are credited directly to the wallet by the ads
+		// service at the admin ads rate; ignore client-supplied ad bonuses here.
+		adBonusPoints = 0
+		totalPoints = baseScore + accuracyGain + speedGain + streakBonus
 		amountInNaira, _, finalUSDCAmount, finalUSDTAmount = convertTotalEarningToRewardAmounts(totalPoints)
 
 		updated := tx.Model(&models.OngoingQuiz{}).
@@ -240,19 +242,20 @@ func (s *QuizSessionV2Service) finalizeSession(
 			leaderboardRows := make([]models.QuizLeaderboard, 0, len(submission.Responses))
 			for _, item := range submission.Responses {
 				leaderboardRows = append(leaderboardRows, models.QuizLeaderboard{
-					UserID:         strconv.Itoa(req.UserID),
-					QuizID:         item.QuizID.Hex(),
-					Subject:        item.Subject,
-					TestLevel:      testLevel,
-					Score:          intPtr(submission.Score),
-					SelectedAnswer: item.SelectedAnswer,
-					QuizTime:       &quizTime,
-					AccuracyBonus:  &accuracyLabel,
-					CorrectAnswer:  item.CorrectAnswer,
-					Earning:        item.Earning,
-					SubmittedAt:    submission.SubmittedAt,
-					CreatedAt:      now,
-					UpdatedAt:      now,
+					UserID:          strconv.Itoa(req.UserID),
+					QuizID:          item.QuizID.Hex(),
+					Subject:         item.Subject,
+					TestLevel:       testLevel,
+					Score:           intPtr(submission.Score),
+					SelectedAnswer:  item.SelectedAnswer,
+					QuizTimeSeconds: intPtr(quizTimeSeconds),
+					QuizTime:        &quizTime,
+					AccuracyBonus:   &accuracyLabel,
+					CorrectAnswer:   item.CorrectAnswer,
+					Earning:         item.Earning,
+					SubmittedAt:     submission.SubmittedAt,
+					CreatedAt:       now,
+					UpdatedAt:       now,
 				})
 			}
 			if err := tx.Create(&leaderboardRows).Error; err != nil {
@@ -367,7 +370,7 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 	}
 	dailyStreak := streakTransition.currentDays
 	streakBonus := getStreakBonusPoints(streakTransition.bonusDays)
-	totalPoints := streakBonus + req.AdBonuses
+	totalPoints := streakBonus
 	amountInNaira, _, finalUSDCAmount, finalUSDTAmount := convertTotalEarningToRewardAmounts(totalPoints)
 
 	testSubject := lookup.record.Subject
@@ -392,7 +395,7 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 				"accuracyBonus":       0,
 				"speedBonus":          0,
 				"streakMultiplier":    streakBonus,
-				"adBonuses":           req.AdBonuses,
+				"adBonuses":           0,
 				"earnedAmount":        totalPoints,
 				"timeRemaining":       0,
 				"updatedAt":           now,
@@ -460,7 +463,7 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 			"accuracy": map[string]interface{}{"percent": 0, "points": 0},
 			"speed":    map[string]interface{}{"percent": 0, "points": 0},
 			"streak":   map[string]interface{}{"days": dailyStreak, "points": streakBonus},
-			"ads":      map[string]interface{}{"points": req.AdBonuses},
+			"ads":      map[string]interface{}{"points": 0},
 		},
 	}
 

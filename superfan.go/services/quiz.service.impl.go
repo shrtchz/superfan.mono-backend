@@ -1012,14 +1012,14 @@ func (u *QuizServiceImpl) GetQuizByPreferencesWithExclusions(
 	excludeIDs []string,
 ) (map[string]interface{}, error) {
 
-	// --- Parse Question Limit (default: 25) ---
-	questionLimit := 25
+	// --- Parse Question Limit (default: 5) ---
+	questionLimit := 5
 	if q := strings.TrimSpace(questionPreference); q != "" {
 		q = strings.TrimPrefix(strings.ToUpper(q), "Q")
 		parsed, err := strconv.Atoi(q)
 		if err != nil || parsed <= 0 {
 			return nil, utils.NewAppError(http.StatusBadRequest, "INVALID_PARAM",
-				"invalid questionPreference: must be a number like '25' or 'Q25'")
+				"invalid questionPreference: must be a number like '5' or 'Q5'")
 		}
 		questionLimit = parsed
 	}
@@ -1027,11 +1027,15 @@ func (u *QuizServiceImpl) GetQuizByPreferencesWithExclusions(
 	// --- Parse Time Limit (default: 5) ---
 	totalTimeMinutes := 5
 	if t := strings.TrimSpace(timePreference); t != "" {
+		if strings.EqualFold(t, "unlimited") || strings.EqualFold(t, "timefree") {
+			return nil, utils.NewAppError(http.StatusBadRequest, "INVALID_PARAM",
+				"untimed quizzes are not supported; timePreference must be a timed duration")
+		}
 		t = strings.TrimPrefix(strings.ToUpper(t), "T")
 		parsed, err := strconv.Atoi(t)
 		if err != nil || parsed <= 0 {
 			return nil, utils.NewAppError(http.StatusBadRequest, "INVALID_PARAM",
-				"invalid timePreference: must be a number like '5' or 'T45'")
+				"invalid timePreference: must be a number like '5' or 'T5'")
 		}
 		totalTimeMinutes = parsed
 	}

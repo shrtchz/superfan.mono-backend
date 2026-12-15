@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"strconv"
@@ -668,6 +669,85 @@ func (s *QuizSessionV2Service) getRecentUserQuestionIDs(userID int) []string {
 	return result
 }
 
+var supportedQuizQuestionCounts = []int{5, 10, 15, 20, 25, 30}
+var supportedQuizDurationMinutes = []int{5, 10, 15, 20, 25, 30}
+
+func isSupportedQuizQuestionCount(count int) bool {
+	for _, allowed := range supportedQuizQuestionCounts {
+		if count == allowed {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllowedQuizDuration(questionCount int, durationMinutes int) bool {
+	if !isSupportedQuizQuestionCount(questionCount) {
+		return false
+	}
+	validDuration := false
+	for _, allowed := range supportedQuizDurationMinutes {
+		if durationMinutes == allowed {
+			validDuration = true
+			break
+		}
+	}
+	if !validDuration {
+		return false
+	}
+	totalSeconds := durationMinutes * 60
+	return totalSeconds >= questionCount*24 && totalSeconds <= questionCount*60
+}
+
+func normalizeLegacyQuestionCount(raw int) int {
+	if isSupportedQuizQuestionCount(raw) {
+		return raw
+	}
+	if raw <= 0 {
+		return 5
+	}
+	closest := supportedQuizQuestionCounts[0]
+	bestDiff := int(math.Abs(float64(closest - raw)))
+	for _, candidate := range supportedQuizQuestionCounts[1:] {
+		diff := int(math.Abs(float64(candidate - raw)))
+		if diff < bestDiff {
+			closest = candidate
+			bestDiff = diff
+		}
+	}
+	return closest
+}
+
+func resolveAllowedQuizDuration(questionCount int, rawMinutes int) int {
+	allowed := make([]int, 0, len(supportedQuizDurationMinutes))
+	for _, candidate := range supportedQuizDurationMinutes {
+		if isAllowedQuizDuration(questionCount, candidate) {
+			allowed = append(allowed, candidate)
+		}
+	}
+	if len(allowed) == 0 {
+		return 5
+	}
+	if rawMinutes <= 0 {
+		return allowed[0]
+	}
+	for _, candidate := range allowed {
+		if candidate == rawMinutes {
+			return candidate
+		}
+	}
+	closest := allowed[0]
+	bestDiff := int(math.Abs(float64(closest - rawMinutes)))
+	for _, candidate := range allowed[1:] {
+		diff := int(math.Abs(float64(candidate - rawMinutes)))
+		if diff < bestDiff {
+			closest = candidate
+			bestDiff = diff
+		}
+	}
+	return closest
+}
+
 func (s *QuizSessionV2Service) resolvePreferences(
 	user *models.User,
 	preferences *models.SessionV2Preferences,
@@ -676,11 +756,14 @@ func (s *QuizSessionV2Service) resolvePreferences(
 		language:           "yoruba",
 		subject:            "general",
 		level:              "basic",
-		questionPreference: "25",
+		questionPreference: "5",
 		timePreference:     "5",
 	}
 
-	// 1. Baseline from user profile settings if available
+	resolvedQuestions := 5
+	resolvedMinutes := 5
+
+	// 1. Baseline from user profile settings if available (normalized to current rules)
 	if user != nil {
 		if user.LanguagePreference != nil && strings.TrimSpace(*user.LanguagePreference) != "" {
 			resolved.language = strings.TrimSpace(*user.LanguagePreference)
@@ -693,18 +776,16 @@ func (s *QuizSessionV2Service) resolvePreferences(
 		}
 		if user.QuestionPreference != nil && strings.TrimSpace(*user.QuestionPreference) != "" {
 			q := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(*user.QuestionPreference)), "Q")
-			if q != "" {
-				resolved.questionPreference = q
+			if parsed, err := strconv.Atoi(q); err == nil && parsed > 0 {
+				resolvedQuestions = normalizeLegacyQuestionCount(parsed)
 			}
 		}
 		if user.TimePreference != nil && strings.TrimSpace(*user.TimePreference) != "" {
 			t := strings.TrimSpace(*user.TimePreference)
-			if strings.EqualFold(t, "unlimited") || strings.EqualFold(t, "timefree") {
-				resolved.timefree = true
-			} else {
+			if !strings.EqualFold(t, "unlimited") && !strings.EqualFold(t, "timefree") {
 				t = strings.TrimPrefix(strings.ToUpper(t), "T")
-				if t != "" {
-					resolved.timePreference = t
+				if parsed, err := strconv.Atoi(t); err == nil && parsed > 0 {
+					resolvedMinutes = parsed
 				}
 			}
 		}
@@ -715,29 +796,46 @@ func (s *QuizSessionV2Service) resolvePreferences(
 		if lang := strings.TrimSpace(preferences.Language); lang != "" {
 			resolved.language = lang
 		}
-		if subject := strings.TrimSpace(preferences.Subject); subject != "" {
-			resolved.subject = subject
+		if subj := strings.TrimSpace(preferences.Subject); subj != "" {
+			resolved.subject = subj
 		}
-		if level := strings.TrimSpace(preferences.Level); level != "" {
-			resolved.level = level
+		if lvl := strings.TrimSpace(preferences.Level); lvl != "" {
+			resolved.level = lvl
 		}
 		if preferences.QuestionCount > 0 {
-			resolved.questionPreference = strconv.Itoa(preferences.QuestionCount)
+			if !isSupportedQuizQuestionCount(preferences.QuestionCount) {
+				return nil, utils.NewAppError(
+					http.StatusBadRequest,
+					"INVALID_REQUEST",
+					"questionCount must be one of 5, 10, 15, 20, 25, or 30",
+				)
+			}
+			resolvedQuestions = preferences.QuestionCount
 		}
 		if preferences.TimerMinutes != nil {
 			if *preferences.TimerMinutes <= 0 {
-				resolved.timefree = true
-			} else {
-				resolved.timefree = false
-				resolved.timePreference = strconv.Itoa(*preferences.TimerMinutes)
+				return nil, utils.NewAppError(
+					http.StatusBadRequest,
+					"INVALID_REQUEST",
+					"untimed quizzes are not supported; timerMinutes must allow 24-60 seconds per question",
+				)
 			}
+			if !isAllowedQuizDuration(resolvedQuestions, *preferences.TimerMinutes) {
+				return nil, utils.NewAppError(
+					http.StatusBadRequest,
+					"INVALID_REQUEST",
+					"timerMinutes must be one of 5, 10, 15, 20, 25, or 30 and allow 24-60 seconds per question",
+				)
+			}
+			resolvedMinutes = *preferences.TimerMinutes
 		}
 	}
 
-	if resolved.timefree {
-		// Question sampling does not depend on timer; use a stable default for pack fetch.
-		resolved.timePreference = "5"
-	}
+	resolvedQuestions = normalizeLegacyQuestionCount(resolvedQuestions)
+	resolvedMinutes = resolveAllowedQuizDuration(resolvedQuestions, resolvedMinutes)
+	resolved.questionPreference = strconv.Itoa(resolvedQuestions)
+	resolved.timePreference = strconv.Itoa(resolvedMinutes)
+	resolved.timefree = false
 
 	return resolved, nil
 }
@@ -830,18 +928,31 @@ func computeSessionEarnings(totalEarning int) (amountInNaira int, amountInUSDC i
 
 func lookupExchangeRate(currency string) float64 {
 	if utils.DB == nil {
+		log.Printf("[exchangeRate] database not initialised while looking up %s", currency)
 		return 0
 	}
 
-	var rate models.ExchangeRate
-	err := utils.DB.
-		Where(`"fromCurrency" = ?`, strings.ToUpper(strings.TrimSpace(currency))).
-		Order(`"updatedAt" DESC`).
-		First(&rate).Error
-	if err != nil {
-		return 0
+	normalized := strings.ToUpper(strings.TrimSpace(currency))
+	candidates := []string{normalized}
+	if normalized == "USDC" || normalized == "USDT" {
+		candidates = append(candidates, "USD")
 	}
-	return rate.Rate
+
+	for _, fromCurrency := range candidates {
+		var rate models.ExchangeRate
+		err := utils.DB.
+			Where(`UPPER(TRIM("fromCurrency")) = ? AND (UPPER(TRIM("toCurrency")) = 'NGN' OR COALESCE(TRIM("toCurrency"), '') = '') AND "rate" > 0`, fromCurrency).
+			Order(`"updatedAt" DESC`).
+			First(&rate).Error
+		if err == nil && rate.Rate > 0 {
+			return rate.Rate
+		}
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			log.Printf("[exchangeRate] failed to load %s->NGN rate: %v", fromCurrency, err)
+		}
+	}
+
+	return 0
 }
 
 func mapQuizPackError(err error) (*models.CreateSessionV2Result, error) {

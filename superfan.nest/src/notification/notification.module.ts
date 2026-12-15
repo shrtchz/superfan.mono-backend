@@ -5,6 +5,7 @@ import { NotificationService } from './notification.service';
 import { AdminAccessChangeService } from './admin-access-change.service';
 import { PushNotificationController } from './push-notification.controller';
 import { PushNotificationService } from './push-notification.service';
+import { PointsConversionUtil } from '../common/utils/points-conversion.util';
 
 @Global()
 @Module({
@@ -14,6 +15,7 @@ import { PushNotificationService } from './push-notification.service';
     NotificationGateway,
     PushNotificationService,
     AdminAccessChangeService,
+    PointsConversionUtil,
   ],
   exports: [
     NotificationService,

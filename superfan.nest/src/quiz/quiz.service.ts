@@ -268,7 +268,7 @@ export function buildLeaderboardEntryFromCompletedQuiz(
     accuracy: calculateCompletedQuizAccuracy(quiz, leaderboardRows),
     correctAnswers: quiz.correctAnswers,
     attemptedAnswers: quiz.attemptedAnswers,
-    quizTimeSeconds: null,
+    quizTimeSeconds: quiz.quizTimeSeconds ?? null,
     quizTime: quiz.quizTime,
     testLevel: quiz.testLevel,
     createdAt: quiz.createdAt,
@@ -771,7 +771,7 @@ async submitQuiz(
   userId: string,
   rewardType: string,
   quizTimeSeconds: number,
-  ad_bonuses: number,
+  _ad_bonuses: number,
   responses: SubmitQuizDto['responses'],
 ) {
   if (!Array.isArray(responses) || responses.length === 0) {
@@ -895,28 +895,21 @@ async submitQuiz(
     dailyStreak: streakData.streak,
   });
 
-  // 5. Calculate total points
-  //    Base score + percentage bonuses + flat streak/ad bonuses.
+  // 5. Calculate total points.
+  //    Mid-quiz ad rewards are credited directly to the wallet by the ads service
+  //    at the admin ads rate, so client-supplied ad bonuses are never added here.
   const accuracyGain = Math.round(baseScore * (accuracy_bonus / 100));
   const speedGain = Math.round(baseScore * (speed_bonus / 100));
-  const adBonusPoints = Number(ad_bonuses ?? 0);
+  const adBonusPoints = 0;
 
-  // +200 PTS mid-quiz ad points notification (₦2-per-ad spec).
-  if (adBonusPoints > 0) {
-    try {
-      await this.notificationService.midQuizAdPoints(Number(userId), adBonusPoints);
-    } catch {
-      // notifications must never break quiz submission
-    }
-  }
-
-  const totalPoints = baseScore + accuracyGain + speedGain + adBonusPoints + streakBonus;
+  const totalPoints = baseScore + accuracyGain + speedGain + streakBonus;
   const pointsToNairaRate = await this.pointsConversionUtil.getConversionRate();
   const amountInNaira = totalPoints / pointsToNairaRate;
-  
-  // Calculate currency equivalents using exchange rate service
-  const amountInUSDC = amountInNaira / await this.exchangeRateService.getNairaToUSDCRate();
-  const amountInUSDT = amountInNaira / await this.exchangeRateService.getNairaToUSDTRate();
+
+  const usdcRate = await this.exchangeRateService.getNairaToUSDCRate();
+  const usdtRate = await this.exchangeRateService.getNairaToUSDTRate();
+  const amountInUSDC = usdcRate > 0 ? amountInNaira / usdcRate : 0;
+  const amountInUSDT = usdtRate > 0 ? amountInNaira / usdtRate : 0;
 
   // 6. Save leaderboard rows (only earning > 0)
   const formattedQuizTime = formatSecondsToMMSS(quizTimeSeconds);
@@ -1105,7 +1098,7 @@ async quitQuiz(
   userId: number,
   rewardType: string,
   quizTime: string,
-  ad_bonuses: number,
+  _ad_bonuses?: number,
 ) {
   const ongoingQuiz = await prisma.ongoingQuiz.findFirst({
     where: {
@@ -1138,7 +1131,7 @@ async quitQuiz(
       String(userId),
       rewardType,
       effectiveQuizTimeSeconds,
-      ad_bonuses,
+      0,
       responses,
     );
   } else {
@@ -2457,7 +2450,7 @@ async hasSubmittedLiveQuizForStream(
     }); 
 
     const pointsToNairaRate =
-      (await this.pointsConversionUtil.getConversionRate().catch(() => 2000)) || 2000;
+      await this.pointsConversionUtil.getConversionRate();
 
     return completedQuiz.map((q) => {
       const fullName = [q.user?.firstName, q.user?.lastName]
@@ -2482,23 +2475,25 @@ async hasSubmittedLiveQuizForStream(
         return false;
       }).length;
 
+      const componentPoints =
+        (q.baseScore || 0) +
+        (q.accuracyBonus || 0) +
+        (q.speedBonus || 0) +
+        (q.streakMultiplier || 0) +
+        (q.adBonuses || 0);
       const totalPoints =
-        typeof q.totalEarning === "number" && q.totalEarning > 0
-          ? q.totalEarning
-          : (q.baseScore || 0) +
-            (q.accuracyBonus || 0) +
-            (q.speedBonus || 0) +
-            (q.streakMultiplier || 0) +
-            (q.adBonuses || 0);
+        componentPoints > 0
+          ? componentPoints
+          : typeof q.totalEarning === "number" && q.totalEarning > 0
+            ? q.totalEarning
+            : 0;
 
       const calculatedAmountInNaira = pointsToNairaRate > 0 ? totalPoints / pointsToNairaRate : 0;
 
       const exactAmountInNaira =
-        typeof q.totalEarninginNaira === "number" &&
-        q.totalEarninginNaira > 0 &&
-        q.totalEarninginNaira !== Math.floor(q.totalEarninginNaira)
+        typeof q.totalEarninginNaira === "number" && q.totalEarninginNaira > 0
           ? q.totalEarninginNaira
-          : (calculatedAmountInNaira > 0 ? calculatedAmountInNaira : (q.totalEarninginNaira ?? 0));
+          : calculatedAmountInNaira;
 
       return {
         ...q,
@@ -3324,6 +3319,7 @@ async getQuizleaderboard(
         attemptedAnswers: true,
         answers: true,
         testLevel: true,
+        quizTimeSeconds: true,
         quizTime: true,
         createdAt: true,
         completedAt: true,
@@ -3399,8 +3395,8 @@ async getQuizleaderboard(
             : null,
           correctAnswers: matchingQuiz?.correctAnswers ?? null,
           attemptedAnswers: matchingQuiz?.attemptedAnswers ?? null,
-          quizTimeSeconds: row.quizTimeSeconds ?? null,
-          quizTime: row.quizTime ?? null,
+          quizTimeSeconds: row.quizTimeSeconds ?? matchingQuiz?.quizTimeSeconds ?? null,
+          quizTime: row.quizTime ?? matchingQuiz?.quizTime ?? null,
           testLevel: matchingQuiz?.testLevel ?? null,
           createdAt: matchingQuiz?.createdAt ?? null,
           rows: [],
@@ -3497,8 +3493,10 @@ async getQuizleaderboard(
       const isRight = Boolean(isWinner || questionMeta?.isCorrect === true);
       const score = isRight ? 1 : 0;
       const accuracy = isRight ? 100 : 0;
+      const consolationPoints = 500;
+      const consolationNaira = consolationPoints / pointsToNairaRate;
 
-      let pointsEquivalent = 500;
+      let pointsEquivalent = consolationPoints;
       if (isWinner) {
         const prizeNaira = Number(attempt.earning || liveLead?.unitPrize || 0);
         pointsEquivalent = prizeNaira > 0 ? prizeNaira * pointsToNairaRate : pointsToNairaRate;
@@ -3518,7 +3516,7 @@ async getQuizleaderboard(
         totalEarning: pointsEquivalent,
         totalPoints: pointsEquivalent,
         reward: pointsEquivalent,
-        amountInNaira: isWinner ? (attempt.earning || liveLead?.unitPrize || 0) : 0.5,
+        amountInNaira: isWinner ? (attempt.earning || liveLead?.unitPrize || 0) : consolationNaira,
         totalQuestions: 1,
         accuracy,
         correctAnswers: score,
@@ -3552,8 +3550,10 @@ async getQuizleaderboard(
       const isRight = Boolean(isWinner || questionMeta?.isCorrect === true);
       const score = isRight ? 1 : 0;
       const accuracy = isRight ? 100 : 0;
+      const consolationPoints = 500;
+      const consolationNaira = consolationPoints / pointsToNairaRate;
 
-      let pointsEquivalent = 500;
+      let pointsEquivalent = consolationPoints;
       if (isWinner) {
         const prizeNaira = Number(lead.unitPrize || 0);
         pointsEquivalent = prizeNaira > 0 ? prizeNaira * pointsToNairaRate : pointsToNairaRate;
@@ -3573,7 +3573,7 @@ async getQuizleaderboard(
         totalEarning: pointsEquivalent,
         totalPoints: pointsEquivalent,
         reward: pointsEquivalent,
-        amountInNaira: isWinner ? (lead.unitPrize || 0) : 0.5,
+        amountInNaira: isWinner ? (lead.unitPrize || 0) : consolationNaira,
         totalQuestions: 1,
         accuracy,
         correctAnswers: score,
@@ -3667,7 +3667,14 @@ async getQuizleaderboard(
         return b.totalScore - a.totalScore;
       }
 
-      // Earlier submission wins tie
+      // Faster time taken breaks score ties
+      const aTime = getLeaderboardQuizTimeSeconds(a) ?? Number.POSITIVE_INFINITY;
+      const bTime = getLeaderboardQuizTimeSeconds(b) ?? Number.POSITIVE_INFINITY;
+      if (aTime !== bTime) {
+        return aTime - bTime;
+      }
+
+      // Earlier submission wins remaining ties
       return (
         new Date(a.submittedAt).getTime() - new Date(b.submittedAt).getTime()
       );
@@ -3723,6 +3730,9 @@ async getQuizleaderboard(
         positionByUser.get(String(left.userId))! -
         positionByUser.get(String(right.userId))!;
       if (positionDifference !== 0) return positionDifference;
+      const leftTime = getLeaderboardQuizTimeSeconds(left) ?? Number.POSITIVE_INFINITY;
+      const rightTime = getLeaderboardQuizTimeSeconds(right) ?? Number.POSITIVE_INFINITY;
+      if (leftTime !== rightTime) return leftTime - rightTime;
       return new Date(right.submittedAt).getTime() - new Date(left.submittedAt).getTime();
     });
 
