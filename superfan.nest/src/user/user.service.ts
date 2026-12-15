@@ -4325,11 +4325,15 @@ async findUserByEmail(email: string): Promise<any> {
 
       if (recoveredRewards.referrerWalletCredited) {
         this.emitReferralWalletUpdated(referrer.id);
-        await this.notificationService.referralSignupBonus(referrer.id, user.username);
+        await this.notificationService.referralSignupBonus(
+          referrer.id,
+          user.username,
+          nairaAmount,
+        );
       }
       if (recoveredRewards.refereeRewardGranted) {
         this.emitReferralWalletUpdated(user.id);
-        await this.notificationService.refereeSignupBonus(user.id);
+        await this.notificationService.refereeSignupBonus(user.id, nairaAmount);
       }
       return;
     }
@@ -4416,11 +4420,15 @@ async findUserByEmail(email: string): Promise<any> {
 
     if (rewardsGranted.referrerWalletCredited) {
       this.emitReferralWalletUpdated(referrer.id);
-      await this.notificationService.referralSignupBonus(referrer.id, user.username);
+      await this.notificationService.referralSignupBonus(
+        referrer.id,
+        user.username,
+        nairaAmount,
+      );
     }
     if (rewardsGranted.refereeWalletCredited) {
       this.emitReferralWalletUpdated(user.id);
-      await this.notificationService.refereeSignupBonus(user.id);
+      await this.notificationService.refereeSignupBonus(user.id, nairaAmount);
     }
 
     console.log('[Referral][END] Completed successfully');

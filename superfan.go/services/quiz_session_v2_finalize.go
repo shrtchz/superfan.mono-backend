@@ -950,6 +950,7 @@ func (s *QuizSessionV2Service) replayFinalizedSession(
 type referralFirstTestNotification struct {
 	ReferrerID      int
 	RefereeUsername string
+	AmountNaira     float64
 }
 
 func awardReferralFirstTestReward(tx *gorm.DB, refereeID int, now time.Time) (*referralFirstTestNotification, error) {
@@ -978,7 +979,8 @@ func awardReferralFirstTestReward(tx *gorm.DB, refereeID int, now time.Time) (*r
 		return nil, nil
 	}
 
-	if err := creditReferralTestBonus(tx, referral.ReferrerID, 10000, "referral_first_test_referrer", "Referral Bonus - First Test", now); err != nil {
+	amountNaira, err := creditReferralTestBonus(tx, referral.ReferrerID, 10000, "referral_first_test_referrer", "Referral Bonus - First Test", now)
+	if err != nil {
 		return nil, err
 	}
 
@@ -993,6 +995,7 @@ func awardReferralFirstTestReward(tx *gorm.DB, refereeID int, now time.Time) (*r
 	return &referralFirstTestNotification{
 		ReferrerID:      referral.ReferrerID,
 		RefereeUsername: refereeUsername,
+		AmountNaira:     amountNaira,
 	}, nil
 }
 
@@ -1009,6 +1012,7 @@ func notifyReferralFirstTestBonus(notification *referralFirstTestNotification) {
 	payload, err := json.Marshal(map[string]interface{}{
 		"referrerId":      notification.ReferrerID,
 		"refereeUsername": notification.RefereeUsername,
+		"amountNaira":     notification.AmountNaira,
 	})
 	if err != nil {
 		log.Printf("[Referral] Failed to encode first-test notification: %v", err)
@@ -1054,10 +1058,10 @@ func creditSavingsWallet(tx *gorm.DB, userID int, amountInNaira float64) error {
 	}).Error
 }
 
-func creditReferralTestBonus(tx *gorm.DB, userID, points int, pointType, title string, now time.Time) error {
+func creditReferralTestBonus(tx *gorm.DB, userID, points int, pointType, title string, now time.Time) (float64, error) {
 	amountInNaira := float64(points) / float64(getPointsToNairaRate())
 	if err := creditSavingsWallet(tx, userID, amountInNaira); err != nil {
-		return err
+		return 0, err
 	}
 
 	pointReference := "POINTS_" + uuid.NewString()
@@ -1070,17 +1074,17 @@ func creditReferralTestBonus(tx *gorm.DB, userID, points int, pointType, title s
 		AccountType: "Savings",
 		CreatedAt:   now,
 	}).Error; err != nil {
-		return err
+		return 0, err
 	}
 
 	updatedUser := tx.Model(&models.User{}).
 		Where("id = ?", userID).
 		Update("lifetime_points", gorm.Expr("lifetime_points + ?", points))
 	if updatedUser.Error != nil {
-		return updatedUser.Error
+		return 0, updatedUser.Error
 	}
 	if updatedUser.RowsAffected != 1 {
-		return fmt.Errorf("user not found for referral reward user %d", userID)
+		return 0, fmt.Errorf("user not found for referral reward user %d", userID)
 	}
 
 	transactionType := "credit"
@@ -1108,7 +1112,7 @@ func creditReferralTestBonus(tx *gorm.DB, userID, points int, pointType, title s
 		CreatedAt:       now,
 	}
 	if err := tx.Create(&wTx).Error; err != nil {
-		return err
+		return 0, err
 	}
 	if err := accounting.PostJournalTx(tx, &wTx, accounting.JournalInput{
 		Kind:          accounting.KindRewardCredit,
@@ -1119,10 +1123,10 @@ func creditReferralTestBonus(tx *gorm.DB, userID, points int, pointType, title s
 		Provider:      inAppProvider,
 		WalletAccount: accounting.AccountTypeSavings,
 	}); err != nil {
-		return err
+		return 0, err
 	}
 
-	return tx.Create(&models.ActivityWallet{
+	if err := tx.Create(&models.ActivityWallet{
 		UserID:      userID,
 		Type:        "credit",
 		Title:       title,
@@ -1131,7 +1135,11 @@ func creditReferralTestBonus(tx *gorm.DB, userID, points int, pointType, title s
 		Currency:    "NGN",
 		Status:      "SUCCESS",
 		CreatedAt:   now,
-	}).Error
+	}).Error; err != nil {
+		return 0, err
+	}
+
+	return amountInNaira, nil
 }
 
 func creditQuizReward(tx *gorm.DB, userID int, amountInNaira float64, subject string, score int, totalPoints int, now time.Time) error {

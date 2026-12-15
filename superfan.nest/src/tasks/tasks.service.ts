@@ -989,6 +989,7 @@ export class TaskService {
     await this.notificationService.referralFirstTestBonus(
       referral.referrerId,
       referee?.username ?? 'Your referee',
+      referrerNaira,
     );
   }
 

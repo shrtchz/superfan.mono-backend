@@ -220,33 +220,51 @@ export class NotificationService {
     });
   }
 
-  async referralSignupBonus(referrerId: number, refereeUsername: string) {
-    const nairaAmount = await this.pointsConversionUtil.pointsToNaira(20000);
+  private async resolveReferralNairaAmount(
+    nairaAmount: number | undefined,
+    points: number,
+  ): Promise<number> {
+    if (typeof nairaAmount === 'number' && Number.isFinite(nairaAmount)) {
+      return nairaAmount;
+    }
+    return this.pointsConversionUtil.pointsToNaira(points);
+  }
+
+  async referralSignupBonus(
+    referrerId: number,
+    refereeUsername: string,
+    nairaAmount?: number,
+  ) {
+    const amount = await this.resolveReferralNairaAmount(nairaAmount, 20000);
     return this.notify(
       referrerId,
       NotificationTriggers.REFERRAL_SIGNUP_BONUS,
       'Referral Bonus - Sign up',
-      `₦${this.formatNairaValue(nairaAmount)} Earned! @${String(refereeUsername || "").replace(/^@/, "").trim()} signed up with your referral code.`,
+      `₦${this.formatNairaValue(amount)} Earned! @${String(refereeUsername || "").replace(/^@/, "").trim()} signed up with your referral code.`,
     );
   }
 
-  async referralFirstTestBonus(referrerId: number, refereeUsername: string) {
-    const nairaAmount = await this.pointsConversionUtil.pointsToNaira(10000);
+  async referralFirstTestBonus(
+    referrerId: number,
+    refereeUsername: string,
+    nairaAmount?: number,
+  ) {
+    const amount = await this.resolveReferralNairaAmount(nairaAmount, 10000);
     return this.notify(
       referrerId,
       NotificationTriggers.REFERRAL_FIRST_TEST_BONUS,
       'Referral Bonus - First Test',
-      `₦${this.formatNairaValue(nairaAmount)} More! @${String(refereeUsername || "").replace(/^@/, "").trim()} completed their first test.`,
+      `₦${this.formatNairaValue(amount)} More! @${String(refereeUsername || "").replace(/^@/, "").trim()} completed their first test.`,
     );
   }
 
-  async refereeSignupBonus(newUserId: number) {
-    const nairaAmount = await this.pointsConversionUtil.pointsToNaira(20000);
+  async refereeSignupBonus(newUserId: number, nairaAmount?: number) {
+    const amount = await this.resolveReferralNairaAmount(nairaAmount, 20000);
     return this.notify(
       newUserId,
       NotificationTriggers.REFEREE_SIGNUP_BONUS,
       'Welcome Bonus!',
-      `You earned ₦${this.formatNairaValue(nairaAmount)} for joining with a referral code.`,
+      `You earned ₦${this.formatNairaValue(amount)} for joining with a referral code.`,
     );
   }
 
