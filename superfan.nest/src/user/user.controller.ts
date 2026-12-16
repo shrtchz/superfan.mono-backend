@@ -296,11 +296,13 @@ export class UserController {
     return this.userService.checkKycStatus(userId);
   }
 
+  @UseInterceptors(BushaSyncInterceptor, FlutterwaveSyncInterceptor, MonnifySyncInterceptor)
   @Post('/create-subscription')
   createSubscription(@Req() req: any, @Body() dto: any) {
     return this.userService.createSubscription(req.user.id, dto);
   }
 
+  @UseInterceptors(BushaSyncInterceptor, FlutterwaveSyncInterceptor, MonnifySyncInterceptor)
   @Post('/create-subscription-with-card')
   createSubscriptionWithCard(
     @Req() req: any,
@@ -309,6 +311,7 @@ export class UserController {
     return this.userService.createSubscriptionWithCard(req.user.id, dto);
   }
 
+  @UseInterceptors(BushaSyncInterceptor, FlutterwaveSyncInterceptor, MonnifySyncInterceptor)
   @Post('/create-card')
   createUserCard(@Req() req: any, @Body() dto: any) {
     return this.userService.createCard(req.user.id, dto);

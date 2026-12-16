@@ -49,7 +49,7 @@ func (s *QuizSessionV2Service) CreateSession(req models.CreateSessionV2Request) 
 	}
 
 	if active != nil && !req.ReplaceExisting {
-		if req.ReplaceIfUnstarted && (active.expired || !sessionHasStarted(active.record)) {
+		if shouldReplaceUnstartedSession(active, req) {
 			if err := deleteIncompleteSession(active.record.ID, req.UserID); err != nil {
 				return nil, err
 			}
@@ -510,6 +510,15 @@ func SessionHasStarted(record *models.OngoingQuiz) bool {
 
 func sessionHasStarted(record *models.OngoingQuiz) bool {
 	return SessionHasStarted(record)
+}
+
+// shouldReplaceUnstartedSession decides whether ReplaceIfUnstarted may replace
+// an existing incomplete session without losing active user progress.
+func shouldReplaceUnstartedSession(active *activeSessionLookup, req models.CreateSessionV2Request) bool {
+	if active == nil || !req.ReplaceIfUnstarted {
+		return false
+	}
+	return active.expired || !sessionHasStarted(active.record)
 }
 
 func deleteIncompleteSession(sessionID string, userID int) error {

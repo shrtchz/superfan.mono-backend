@@ -20,6 +20,6 @@ export class TaglineController {
   update(@Body() dto: UpdateTaglineDto, @Req() req: any) {
     const actor =
       typeof req?.user?.username === 'string' ? req.user.username : null;
-    return this.taglineService.update(dto.text, actor);
+    return this.taglineService.update(dto.text, actor, dto.previewImageUrl);
   }
 }
