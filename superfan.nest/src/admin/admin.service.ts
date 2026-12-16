@@ -1367,10 +1367,23 @@ export class AdminService {
               })
             : [];
 
-        return { notifications };
+        return { notifications, changedBy };
       });
 
       await this.accessChangeService.publish(result.notifications);
+      await this.taskService
+        .recordAdminAccountClosed({
+          targetAdmin: {
+            id: user.id,
+            username: user.username,
+            email: user.email,
+          },
+          closedBy: {
+            id: result.changedBy.id,
+            username: result.changedBy.username,
+          },
+        })
+        .catch(() => undefined);
       return { message: 'Admin deleted successfully' };
     } catch (error) {
       throw error;

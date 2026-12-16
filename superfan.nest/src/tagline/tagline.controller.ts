@@ -18,7 +18,8 @@ export class TaglineController {
   @Roles(Role.superadmin, Role.subadmin)
   @Put()
   update(@Body() dto: UpdateTaglineDto, @Req() req: any) {
-    const actor = req?.user?.username || req?.user?.email || 'admin';
+    const actor =
+      typeof req?.user?.username === 'string' ? req.user.username : null;
     return this.taglineService.update(dto.text, actor);
   }
 }

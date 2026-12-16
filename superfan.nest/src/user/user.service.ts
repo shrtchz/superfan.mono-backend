@@ -3759,8 +3759,30 @@ async sweepExpiredSubscriptions(): Promise<number> {
         submittedBy: 'ADMIN',
       });
 
+      const adminRecordPromise = prisma.user
+        .findUnique({
+          where: { id: creatorId },
+          select: { id: true, username: true },
+        })
+        .then((adminUser) =>
+          this.taskService.recordUserBanned({
+            targetUser: {
+              id: existingUser.id,
+              username: existingUser.username,
+              email: existingUser.email,
+            },
+            bannedBy: {
+              id: adminUser?.id ?? creatorId,
+              username: adminUser?.username ?? 'admin',
+            },
+            reason: banReason,
+          }),
+        )
+        .catch(() => undefined);
+
       await Promise.all([
         historyPromise,
+        adminRecordPromise,
         Promise.race([
           revokeSessionsPromise,
           new Promise<void>((resolve) => setTimeout(resolve, 5000)),
@@ -3827,6 +3849,7 @@ async sweepExpiredSubscriptions(): Promise<number> {
           firstName: true,
           lastName: true,
           username: true,
+          email: true,
           isBanned: true,
         },
       });
@@ -3870,6 +3893,26 @@ async sweepExpiredSubscriptions(): Promise<number> {
         description: `${unbanReason}`,
         submittedBy: 'ADMIN',
       });
+
+      const unbanningAdmin = await prisma.user
+        .findUnique({
+          where: { id: creatorId },
+          select: { id: true, username: true },
+        })
+        .catch(() => null);
+      await this.taskService
+        .recordUserUnbanned({
+          targetUser: {
+            id: existingUser.id,
+            username: existingUser.username,
+            email: existingUser.email,
+          },
+          unbannedBy: {
+            id: unbanningAdmin?.id ?? creatorId,
+            username: unbanningAdmin?.username ?? 'admin',
+          },
+        })
+        .catch(() => undefined);
 
       return {
         message: 'Client unbanned successfully',
@@ -3983,7 +4026,11 @@ async sweepExpiredSubscriptions(): Promise<number> {
     }
   }
 
-  async deleteUser(id: number, password?: string) {
+  async deleteUser(
+    id: number,
+    password?: string,
+    actor?: { id?: number; username?: string | null; isAdmin?: boolean },
+  ) {
     try {
       const user = await prisma.user.findUnique({
         where: { id: id },
@@ -4039,6 +4086,40 @@ async sweepExpiredSubscriptions(): Promise<number> {
           verificationCode: null,
         },
       });
+
+      if (actor?.isAdmin && actor.id && actor.id !== id) {
+        const closingAdmin = actor.username
+          ? { id: actor.id, username: actor.username }
+          : await prisma.user
+              .findUnique({
+                where: { id: actor.id },
+                select: { id: true, username: true },
+              })
+              .catch(() => ({ id: actor.id!, username: 'admin' }));
+        await this.taskService
+          .recordClientAccountClosedByAdmin({
+            targetUser: {
+              id: user.id,
+              username: user.username,
+              email: user.email,
+            },
+            closedBy: {
+              id: closingAdmin?.id ?? actor.id,
+              username: closingAdmin?.username ?? 'admin',
+            },
+          })
+          .catch(() => undefined);
+      } else {
+        await this.taskService
+          .recordClientAccountClosedByUser({
+            targetUser: {
+              id: user.id,
+              username: user.username,
+              email: user.email,
+            },
+          })
+          .catch(() => undefined);
+      }
 
       return { message: 'User deleted successfully' };
     } catch (error) {

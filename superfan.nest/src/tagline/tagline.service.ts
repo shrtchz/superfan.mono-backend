@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { ActivityType } from '@prisma/client';
 import { PrismaService } from '../config/database/prisma.service';
 import {
   TAGLINE_MAX_LENGTH,
@@ -75,6 +76,29 @@ export class TaglineService {
         value: JSON.stringify(stored),
       },
     });
+
+    try {
+      const adminHandle = actor || 'admin';
+      const headline = `Tagline updated by Admin @${adminHandle}: '${stored.text}'`;
+      await (this.prisma as any).activityMonitor?.create?.({
+        data: {
+          type: ActivityType.content_approved,
+          actorName: adminHandle,
+          actorEmail: '',
+          metadata: {
+            eventType: 'tagline_updated',
+            label: 'Tagline updated',
+            headline,
+            tagline: stored.text,
+            actorUsername: adminHandle,
+          },
+        },
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Failed to log tagline update activity: ${err instanceof Error ? err.message : err}`,
+      );
+    }
 
     return {
       text: stored.text,
