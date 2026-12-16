@@ -20,6 +20,7 @@ describe('TaglineService', () => {
 
     await expect(service.get()).resolves.toEqual({
       text: '',
+      previewImageUrl: null,
       updatedBy: null,
       updatedAt: null,
     });
@@ -35,6 +36,7 @@ describe('TaglineService', () => {
 
     await expect(service.get()).resolves.toEqual({
       text: 'Know your roots',
+      previewImageUrl: null,
       updatedBy: 'ada',
       updatedAt: updatedAt.toISOString(),
     });
@@ -49,6 +51,7 @@ describe('TaglineService', () => {
 
     await expect(service.get()).resolves.toEqual({
       text: '',
+      previewImageUrl: null,
       updatedBy: null,
       updatedAt: null,
     });
@@ -56,9 +59,14 @@ describe('TaglineService', () => {
 
   it('trims, normalizes actor, and upserts the tagline', async () => {
     const updatedAt = new Date('2026-12-14T10:05:00.000Z');
+    prismaMock.platformSetting.findUnique.mockResolvedValue(null);
     prismaMock.platformSetting.upsert.mockResolvedValue({
       key: TAGLINE_SETTING_KEY,
-      value: JSON.stringify({ text: 'Know your roots', updatedBy: 'ada' }),
+      value: JSON.stringify({
+        text: 'Know your roots',
+        previewImageUrl: null,
+        updatedBy: 'ada',
+      }),
       updatedAt,
     });
 
@@ -67,18 +75,48 @@ describe('TaglineService', () => {
     expect(prismaMock.platformSetting.upsert).toHaveBeenCalledWith({
       where: { key: TAGLINE_SETTING_KEY },
       update: {
-        value: JSON.stringify({ text: 'Know your roots', updatedBy: 'ada' }),
+        value: JSON.stringify({
+          text: 'Know your roots',
+          previewImageUrl: null,
+          updatedBy: 'ada',
+        }),
       },
       create: {
         key: TAGLINE_SETTING_KEY,
-        value: JSON.stringify({ text: 'Know your roots', updatedBy: 'ada' }),
+        value: JSON.stringify({
+          text: 'Know your roots',
+          previewImageUrl: null,
+          updatedBy: 'ada',
+        }),
       },
     });
     expect(result).toEqual({
       text: 'Know your roots',
+      previewImageUrl: null,
       updatedBy: 'ada',
       updatedAt: updatedAt.toISOString(),
     });
+  });
+
+  it('persists a valid https previewImageUrl and rejects non-http(s) URLs', async () => {
+    const updatedAt = new Date('2026-12-14T10:10:00.000Z');
+    const url = 'https://res.cloudinary.com/superfan/image/upload/v1/og.png';
+    prismaMock.platformSetting.upsert.mockResolvedValue({
+      key: TAGLINE_SETTING_KEY,
+      value: JSON.stringify({
+        text: 'Know your roots',
+        previewImageUrl: url,
+        updatedBy: 'ada',
+      }),
+      updatedAt,
+    });
+
+    const result = await service.update('Know your roots', 'ada', url);
+    expect(result.previewImageUrl).toBe(url);
+
+    await expect(
+      service.update('Know your roots', 'ada', 'javascript:alert(1)'),
+    ).rejects.toThrow('Preview image must be a valid http(s) URL.');
   });
 
   it.each([

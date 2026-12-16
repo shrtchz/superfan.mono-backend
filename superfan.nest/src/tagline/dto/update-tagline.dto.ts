@@ -1,9 +1,12 @@
 import { Transform } from 'class-transformer';
 import {
   IsNotEmpty,
+  IsOptional,
   IsString,
+  IsUrl,
   Matches,
   MaxLength,
+  ValidateIf,
 } from 'class-validator';
 import {
   TAGLINE_MAX_LENGTH,
@@ -18,4 +21,21 @@ export class UpdateTaglineDto {
   })
   @Matches(/^[^<>]*$/, { message: 'Tagline must be plain text (no HTML).' })
   text: string;
+
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === null || value === undefined) return value;
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      return trimmed === '' ? null : trimmed;
+    }
+    return value;
+  })
+  @ValidateIf((_, value) => value !== null && value !== undefined)
+  @IsUrl(
+    { protocols: ['http', 'https'], require_protocol: true },
+    { message: 'Preview image must be a valid http(s) URL.' },
+  )
+  @MaxLength(2048, { message: 'Preview image URL is too long.' })
+  previewImageUrl?: string | null;
 }

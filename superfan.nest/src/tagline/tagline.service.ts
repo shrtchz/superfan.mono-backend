@@ -9,11 +9,13 @@ import {
 
 interface StoredTagline {
   text: string;
+  previewImageUrl?: string | null;
   updatedBy: string | null;
 }
 
 const EMPTY_TAGLINE: TaglineDto = {
   text: '',
+  previewImageUrl: null,
   updatedBy: null,
   updatedAt: null,
 };
@@ -43,12 +45,17 @@ export class TaglineService {
 
     return {
       text: parsed.text,
+      previewImageUrl: parsed.previewImageUrl ?? null,
       updatedBy: parsed.updatedBy ?? null,
       updatedAt: setting.updatedAt ? setting.updatedAt.toISOString() : null,
     };
   }
 
-  async update(text: unknown, updatedBy: unknown): Promise<TaglineDto> {
+  async update(
+    text: unknown,
+    updatedBy: unknown,
+    previewImageUrl?: unknown,
+  ): Promise<TaglineDto> {
     const trimmed = typeof text === 'string' ? text.trim() : '';
 
     if (!trimmed) {
@@ -65,8 +72,26 @@ export class TaglineService {
       throw new BadRequestException('Tagline must be plain text (no HTML).');
     }
 
+    let resolvedPreviewImageUrl: string | null | undefined;
+    if (previewImageUrl === undefined) {
+      // Preserve existing previewImageUrl when caller only updates text.
+      const existing = await this.prisma.platformSetting.findUnique({
+        where: { key: TAGLINE_SETTING_KEY },
+      });
+      const existingParsed = existing ? this.parseStoredValue(existing.value) : null;
+      resolvedPreviewImageUrl = existingParsed?.previewImageUrl ?? null;
+    } else if (previewImageUrl === null || previewImageUrl === '') {
+      resolvedPreviewImageUrl = null;
+    } else {
+      resolvedPreviewImageUrl = this.normalizeImageUrl(previewImageUrl);
+    }
+
     const actor = this.normalizeActor(updatedBy);
-    const stored: StoredTagline = { text: trimmed, updatedBy: actor };
+    const stored: StoredTagline = {
+      text: trimmed,
+      previewImageUrl: resolvedPreviewImageUrl ?? null,
+      updatedBy: actor,
+    };
 
     const setting = await this.prisma.platformSetting.upsert({
       where: { key: TAGLINE_SETTING_KEY },
@@ -90,6 +115,7 @@ export class TaglineService {
             label: 'Tagline updated',
             headline,
             tagline: stored.text,
+            previewImageUrl: stored.previewImageUrl,
             actorUsername: adminHandle,
           },
         },
@@ -102,9 +128,29 @@ export class TaglineService {
 
     return {
       text: stored.text,
+      previewImageUrl: stored.previewImageUrl ?? null,
       updatedBy: stored.updatedBy,
       updatedAt: setting.updatedAt ? setting.updatedAt.toISOString() : null,
     };
+  }
+
+  private normalizeImageUrl(raw: unknown): string {
+    if (typeof raw !== 'string') {
+      throw new BadRequestException('Preview image must be a valid http(s) URL.');
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 2048) {
+      throw new BadRequestException('Preview image must be a valid http(s) URL.');
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Invalid protocol');
+      }
+      return parsed.toString();
+    } catch {
+      throw new BadRequestException('Preview image must be a valid http(s) URL.');
+    }
   }
 
   private parseStoredValue(raw: string): StoredTagline | null {
@@ -121,6 +167,10 @@ export class TaglineService {
       ) {
         return {
           text: parsed.text.trim(),
+          previewImageUrl:
+            typeof parsed.previewImageUrl === 'string' && parsed.previewImageUrl.trim()
+              ? parsed.previewImageUrl.trim()
+              : null,
           updatedBy:
             typeof parsed.updatedBy === 'string' && parsed.updatedBy.trim()
               ? parsed.updatedBy.trim()
