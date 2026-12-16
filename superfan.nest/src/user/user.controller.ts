@@ -560,8 +560,13 @@ export class UserController {
     @Body() body?: { password?: string },
   ) {
     this.assertOwnerOrAdmin(req, userId);
-    const effectiveUserId = this.isAdmin(req) ? userId : req.user.id;
-    return this.userService.deleteUser(effectiveUserId, body?.password);
+    const isAdminActor = this.isAdmin(req);
+    const effectiveUserId = isAdminActor ? userId : req.user.id;
+    return this.userService.deleteUser(effectiveUserId, body?.password, {
+      id: req.user?.id,
+      username: req.user?.username,
+      isAdmin: isAdminActor,
+    });
   }
 
   @Get('/payment-methods')

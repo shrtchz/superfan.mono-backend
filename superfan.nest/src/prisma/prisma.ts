@@ -26,6 +26,10 @@ const pool = new Pool({
   },
 });
 
+pool.on('connect', (client) => {
+  void client.query("SET TIME ZONE 'UTC'").catch(() => undefined);
+});
+
 export const prisma = new PrismaClient({
   adapter: new PrismaPg(pool),
 });
