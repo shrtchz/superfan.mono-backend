@@ -54,7 +54,6 @@ import { PresenceGateway } from './gateway/presence.gateway';
 import { UserService } from './user.service';
 
 
-@UseInterceptors(BushaSyncInterceptor, FlutterwaveSyncInterceptor, MonnifySyncInterceptor)
 @Controller(ApiRoutes.USER)
 @UseGuards(JwtGuard, RoleGuard)
 export class UserController {
@@ -199,6 +198,7 @@ export class UserController {
     return this.userService.logout(effectiveUserId);
   }
 
+  @UseInterceptors(BushaSyncInterceptor, FlutterwaveSyncInterceptor, MonnifySyncInterceptor)
   @Post('/fund-wallet/:userId/:transactionReference')
   async fundUserWalletCard(
     @Req() req: any,
@@ -210,6 +210,7 @@ export class UserController {
     return this.walletService.fundWalletWithCard(effectiveUserId, transactionReference);
   }
 
+  @UseInterceptors(BushaSyncInterceptor, FlutterwaveSyncInterceptor, MonnifySyncInterceptor)
   @Roles(Role.superadmin, Role.subadmin)
   @Post(':userId/reward-wallet')
   async creditRewardToWallet(
@@ -219,6 +220,7 @@ export class UserController {
     return this.walletService.creditWallet(userId, dto.amount, dto.title, dto.description);
   }
 
+  @UseInterceptors(BushaSyncInterceptor, FlutterwaveSyncInterceptor, MonnifySyncInterceptor)
   @Patch(':id/sub-account')
   async updateSubAccount(@Req() req: any, @Body() dto: UpdateUserDto) {
     return this.userService.updateUserSubAccountCode(req.user.id, dto);

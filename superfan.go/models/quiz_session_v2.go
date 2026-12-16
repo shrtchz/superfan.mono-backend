@@ -12,8 +12,9 @@ type CreateSessionV2Request struct {
 	UserID          int                   `json:"userId" binding:"required,min=1"`
 	Mode            string                `json:"mode,omitempty" binding:"omitempty"`
 	SubmissionMode  string                `json:"submissionMode" binding:"omitempty,oneof=interval end_of_quiz"`
-	Preferences     *SessionV2Preferences `json:"preferences"`
-	ReplaceExisting bool                  `json:"replaceExisting"`
+	Preferences        *SessionV2Preferences `json:"preferences"`
+	ReplaceExisting    bool                  `json:"replaceExisting"`
+	ReplaceIfUnstarted bool                  `json:"replaceIfUnstarted"`
 }
 
 // SessionV2Preferences applies when mode is "custom".

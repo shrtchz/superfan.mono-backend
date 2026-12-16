@@ -709,7 +709,7 @@ func (pc *PaymentController) SimulateAddressDeposit(c *gin.Context) {
 func (pc *PaymentController) GetRates(c *gin.Context) {
 	rates, err := pc.paymentService.GetExchangeRates(c.Request.Context())
 	if err != nil {
-		utils.SendError(c, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", err.Error())
+		utils.SendError(c, http.StatusServiceUnavailable, "EXCHANGE_RATE_UNAVAILABLE", err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, rates)
@@ -757,7 +757,7 @@ func (pc *PaymentController) ConvertCurrency(c *gin.Context) {
 
 	ratesData, err := pc.paymentService.GetExchangeRates(c.Request.Context())
 	if err != nil {
-		utils.SendError(c, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", err.Error())
+		utils.SendError(c, http.StatusServiceUnavailable, "EXCHANGE_RATE_UNAVAILABLE", err.Error())
 		return
 	}
 

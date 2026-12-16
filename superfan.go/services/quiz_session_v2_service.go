@@ -49,6 +49,13 @@ func (s *QuizSessionV2Service) CreateSession(req models.CreateSessionV2Request) 
 	}
 
 	if active != nil && !req.ReplaceExisting {
+		if req.ReplaceIfUnstarted && (active.expired || !sessionHasStarted(active.record)) {
+			if err := deleteIncompleteSession(active.record.ID, req.UserID); err != nil {
+				return nil, err
+			}
+			return s.createNewSession(req)
+		}
+
 		if active.expired {
 			session := mapOngoingQuizToSessionV2(active.record, true)
 			return &models.CreateSessionV2Result{
