@@ -135,6 +135,11 @@ export class NotificationGateway
     }
   }
 
+  broadcastVersusEvent(event: string, payload: any) {
+    if (!this.server) return;
+    this.server.emit(event, payload);
+  }
+
   sendQuizEvent(userIds: (number | string)[], event: string, payload: any) {
     if (!this.server) return;
     for (const uid of userIds) {

@@ -140,6 +140,55 @@ describe('VersusService', () => {
         service.assertJackpotEligibility(eligibleHost),
       ).not.toThrow();
     });
+
+    it('returns isActive=false when no jackpot has been configured yet', async () => {
+      prismaMock.platformSetting.findUnique.mockResolvedValue(null);
+      const result = await service.getActiveJackpot(new Date('2026-12-17T12:00:00Z'));
+      expect(result.isActive).toBe(false);
+      expect(result.status).toBe('unconfigured');
+    });
+
+    it('enforces alertSendDate and alertExpiryDate schedule windows in getActiveJackpot', async () => {
+      const now = new Date('2026-12-17T12:00:00Z');
+
+      prismaMock.platformSetting.findUnique.mockResolvedValue({
+        key: 'versus_jackpot_config',
+        value: JSON.stringify({
+          isActive: true,
+          alertSendDate: '2026-12-20T12:00:00Z',
+          unitPayPerMatch: 2500,
+        }),
+      });
+      const scheduled = await service.getActiveJackpot(now);
+      expect(scheduled.isActive).toBe(false);
+      expect(scheduled.status).toBe('scheduled');
+
+      prismaMock.platformSetting.findUnique.mockResolvedValue({
+        key: 'versus_jackpot_config',
+        value: JSON.stringify({
+          isActive: true,
+          alertSendDate: '2026-12-01T12:00:00Z',
+          alertExpiryDate: '2026-12-10T12:00:00Z',
+          unitPayPerMatch: 2500,
+        }),
+      });
+      const expired = await service.getActiveJackpot(now);
+      expect(expired.isActive).toBe(false);
+      expect(expired.status).toBe('expired');
+
+      prismaMock.platformSetting.findUnique.mockResolvedValue({
+        key: 'versus_jackpot_config',
+        value: JSON.stringify({
+          isActive: true,
+          alertSendDate: '2026-12-01T12:00:00Z',
+          alertExpiryDate: '2026-12-30T12:00:00Z',
+          unitPayPerMatch: 2500,
+        }),
+      });
+      const active = await service.getActiveJackpot(now);
+      expect(active.isActive).toBe(true);
+      expect(active.status).toBe('active');
+    });
   });
 
   describe('createRequest', () => {

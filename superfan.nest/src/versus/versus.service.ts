@@ -7,7 +7,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../config/database/prisma.service';
 import { NotificationService } from '../notification/notification.service';
@@ -75,6 +75,52 @@ export function determineVersusWinner(
   return { outcome: 'DRAW', reason: 'Equal score, time, and accuracy' };
 }
 
+export type JackpotScheduleStatus = 'unconfigured' | 'inactive' | 'scheduled' | 'active' | 'expired';
+
+export interface JackpotScheduleEvaluation {
+  isActive: boolean;
+  status: JackpotScheduleStatus;
+}
+
+/**
+ * Pure, deterministic schedule-window evaluation for Versus Jackpot config.
+ * Enforces explicit `isActive` flag, `alertSendDate` start gate, and optional
+ * `alertExpiryDate` end gate.
+ */
+export function resolveJackpotScheduleState(
+  config: {
+    isActive?: boolean;
+    alertSendDate?: string | null;
+    alertExpiryDate?: string | null;
+  } | null | undefined,
+  now: Date = new Date(),
+): JackpotScheduleEvaluation {
+  if (!config) {
+    return { isActive: false, status: 'unconfigured' };
+  }
+  if (config.isActive === false) {
+    return { isActive: false, status: 'inactive' };
+  }
+
+  const nowMs = now.getTime();
+
+  if (config.alertSendDate) {
+    const sendMs = Date.parse(String(config.alertSendDate));
+    if (Number.isFinite(sendMs) && nowMs < sendMs) {
+      return { isActive: false, status: 'scheduled' };
+    }
+  }
+
+  if (config.alertExpiryDate) {
+    const expiryMs = Date.parse(String(config.alertExpiryDate));
+    if (Number.isFinite(expiryMs) && nowMs > expiryMs) {
+      return { isActive: false, status: 'expired' };
+    }
+  }
+
+  return { isActive: true, status: 'active' };
+}
+
 @Injectable()
 export class VersusService {
   private readonly logger = new Logger(VersusService.name);
@@ -109,7 +155,17 @@ export class VersusService {
         ? Number(dto.remainder)
         : Math.round((amountToDisburse - actualPayout) * 100) / 100;
 
+    if (dto.alertSendDate && dto.alertExpiryDate) {
+      const sendMs = Date.parse(String(dto.alertSendDate));
+      const expiryMs = Date.parse(String(dto.alertExpiryDate));
+      if (Number.isFinite(sendMs) && Number.isFinite(expiryMs) && expiryMs < sendMs) {
+        throw new BadRequestException('Alert expiry date cannot be earlier than alert send date');
+      }
+    }
+
+    const now = new Date();
     const config = {
+      campaignId: randomUUID(),
       participantsTarget,
       amountToDisburse,
       unitPayPerMatch,
@@ -120,7 +176,8 @@ export class VersusService {
       remainder,
       userStakeRequired: 0,
       isActive: dto.isActive !== undefined ? dto.isActive : true,
-      updatedAt: new Date().toISOString(),
+      alertDispatchedAt: null as string | null,
+      updatedAt: now.toISOString(),
     };
 
     await this.prisma.platformSetting.upsert({
@@ -129,11 +186,118 @@ export class VersusService {
       create: { key: 'versus_jackpot_config', value: JSON.stringify(config) },
     });
 
+    const runtime = resolveJackpotScheduleState(config, now);
+
+    // If the configured jackpot is already live (alertSendDate <= now), dispatch alerts right away.
+    if (runtime.isActive) {
+      await this.dispatchDueJackpotAlerts(now).catch((err: any) => {
+        this.logger.warn(`Immediate jackpot alert dispatch failed: ${err?.message || err}`);
+      });
+    } else {
+      // Broadcast state change so connected clients drop stale active badges immediately.
+      try {
+        this.notificationGateway.broadcastVersusEvent?.('versus:jackpot_updated', {
+          isActive: runtime.isActive,
+          status: runtime.status,
+          campaignId: config.campaignId,
+          updatedAt: config.updatedAt,
+        });
+      } catch (err: any) {
+        this.logger.warn(`Failed to broadcast versus:jackpot_updated: ${err?.message || err}`);
+      }
+    }
+
     return {
       success: true,
-      data: config,
+      data: {
+        ...config,
+        isActive: runtime.isActive,
+        status: runtime.status,
+      },
       message: 'Versus Jackpot configured successfully',
     };
+  }
+
+  /**
+   * Idempotently dispatches in-app `versus_jackpot_alert` notifications and broadcasts
+   * `versus:jackpot_updated` once a configured jackpot enters its active window.
+   */
+  async dispatchDueJackpotAlerts(now: Date = new Date()): Promise<{ dispatched: boolean; recipients: number }> {
+    const setting = await this.prisma.platformSetting.findUnique({
+      where: { key: 'versus_jackpot_config' },
+    });
+    if (!setting?.value) {
+      return { dispatched: false, recipients: 0 };
+    }
+
+    let config: Record<string, any>;
+    try {
+      config = JSON.parse(setting.value);
+    } catch {
+      return { dispatched: false, recipients: 0 };
+    }
+
+    const runtime = resolveJackpotScheduleState(config, now);
+    if (!runtime.isActive || config.alertDispatchedAt) {
+      return { dispatched: false, recipients: 0 };
+    }
+
+    const campaignId = String(config.campaignId || config.updatedAt || config.alertSendDate || 'default');
+    const updatedConfig = {
+      ...config,
+      campaignId,
+      alertDispatchedAt: now.toISOString(),
+    };
+
+    // Persist alertDispatchedAt before dispatching so concurrent cron ticks never double-send.
+    await this.prisma.platformSetting.upsert({
+      where: { key: 'versus_jackpot_config' },
+      update: { value: JSON.stringify(updatedConfig) },
+      create: { key: 'versus_jackpot_config', value: JSON.stringify(updatedConfig) },
+    });
+
+    const eligibleUsers = await this.prisma.user.findMany({
+      where: {
+        roleName: 'client',
+        active: true,
+        isBanned: false,
+        dailyStreak: { gte: VersusService.JACKPOT_MIN_STREAK },
+      },
+      select: { id: true },
+    });
+
+    const formattedUnitPay = Number(config.unitPayPerMatch || 0).toLocaleString();
+    const title = 'Versus Jackpot Live!';
+    const message = `You qualified for the app-funded Versus Jackpot! Play a Live 1v1 match to win ₦${formattedUnitPay} with zero stake.`;
+
+    const BATCH_SIZE = 50;
+    for (let i = 0; i < eligibleUsers.length; i += BATCH_SIZE) {
+      const batch = eligibleUsers.slice(i, i + BATCH_SIZE);
+      await Promise.allSettled(
+        batch.map((u) =>
+          this.notificationService.createVersusNotification(
+            u.id,
+            title,
+            message,
+            'versus_jackpot_alert',
+            `versus_jackpot_alert_${campaignId}_${u.id}`,
+          ),
+        ),
+      );
+    }
+
+    try {
+      this.notificationGateway.broadcastVersusEvent?.('versus:jackpot_updated', {
+        isActive: true,
+        status: 'active',
+        campaignId,
+        updatedAt: updatedConfig.updatedAt,
+      });
+    } catch (err: any) {
+      this.logger.warn(`Failed to broadcast versus:jackpot_updated: ${err?.message || err}`);
+    }
+
+    return { dispatched: true, recipients: eligibleUsers.length };
   }
 
   /**
@@ -182,31 +346,39 @@ export class VersusService {
   }
 
   /**
-   * Get active Versus Jackpot configuration
+   * Get active Versus Jackpot configuration, strictly enforcing schedule window.
+   * Returns `isActive: false` when unconfigured, manually disabled, scheduled for the future,
+   * or past `alertExpiryDate`.
    */
-  async getActiveJackpot() {
+  async getActiveJackpot(now: Date = new Date()) {
     try {
       const setting = await this.prisma.platformSetting.findUnique({
         where: { key: 'versus_jackpot_config' },
       });
 
       if (setting && setting.value) {
-        return JSON.parse(setting.value);
+        const parsed = JSON.parse(setting.value);
+        const runtime = resolveJackpotScheduleState(parsed, now);
+        return {
+          ...parsed,
+          isActive: runtime.isActive,
+          status: runtime.status,
+        };
       }
     } catch (err: any) {
       this.logger.warn(`Failed to fetch versus_jackpot_config from DB: ${err.message}`);
     }
 
-    // Default specification fallback
     return {
-      isActive: true,
-      participantsTarget: 233,
-      amountToDisburse: 500000,
-      unitPayPerMatch: 2145.92,
-      alertSendDate: '2027-10-12',
-      maxWinners: 233,
-      actualPayout: 499999.36,
-      remainder: 0.64,
+      isActive: false,
+      status: 'unconfigured' as JackpotScheduleStatus,
+      participantsTarget: 0,
+      amountToDisburse: 0,
+      unitPayPerMatch: 0,
+      alertSendDate: null,
+      maxWinners: 0,
+      actualPayout: 0,
+      remainder: 0,
       userStakeRequired: 0,
     };
   }
