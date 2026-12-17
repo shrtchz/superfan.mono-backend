@@ -1415,6 +1415,80 @@ describe('VersusService', () => {
       expect(row3.jackpotPaymentStatus).toBe('Unpaid');
       expect(row3.endDate).toBe('—');
     });
+
+    it('formats startDate and endDate as d/M/yy HH:mm and returns ISO timestamps', async () => {
+      const started = new Date(2026, 11, 9, 10, 50, 0);
+      const settled = new Date(2026, 11, 9, 10, 55, 0);
+      prismaMock.versusRequest.count.mockResolvedValueOnce(2);
+      prismaMock.versusRequest.findMany.mockResolvedValueOnce([
+        {
+          id: 201,
+          hostId: 1,
+          opponentId: 2,
+          status: 'COMPLETED',
+          outcome: 'HOST_WON',
+          winnerId: 1,
+          mode: 'LIVE_1V1',
+          questionsCount: 5,
+          hostScore: 4,
+          hostTimeSeconds: 60,
+          hostAccuracy: 80,
+          opponentScore: 3,
+          opponentTimeSeconds: 70,
+          opponentAccuracy: 60,
+          language: 'Yoruba',
+          subject: 'General',
+          level: 'Basic',
+          startedAt: started,
+          settledAt: settled,
+          jackpotWon: 500,
+          payoutStatus: 'PAID',
+          createdAt: started,
+          host: { id: 1, username: 'alice' },
+          opponent: { id: 2, username: 'bob' },
+        },
+        {
+          id: 202,
+          hostId: 1,
+          opponentId: 3,
+          status: 'STARTED',
+          outcome: null,
+          winnerId: null,
+          mode: 'LIVE_1V1',
+          questionsCount: 5,
+          hostScore: null,
+          hostTimeSeconds: null,
+          hostAccuracy: null,
+          opponentScore: null,
+          opponentTimeSeconds: null,
+          opponentAccuracy: null,
+          language: 'Yoruba',
+          subject: 'General',
+          level: 'Basic',
+          startedAt: started,
+          settledAt: null,
+          jackpotWon: 0,
+          payoutStatus: 'UNPAID',
+          createdAt: started,
+          host: { id: 1, username: 'alice' },
+          opponent: { id: 3, username: 'charlie' },
+        },
+      ]);
+
+      prismaMock.versusRequest.count.mockResolvedValueOnce(2);
+      prismaMock.versusRequest.count.mockResolvedValueOnce(0);
+      prismaMock.walletTransaction.aggregate.mockResolvedValueOnce({ _sum: { amount: 500 } });
+      prismaMock.versusRequest.aggregate.mockResolvedValueOnce({ _sum: { jackpotWon: 500 } });
+
+      const res = await service.getAdminVersusLedger(1, 10);
+      expect(res.items[0].startDate).toBe('9/12/26 10:50');
+      expect(res.items[0].endDate).toBe('9/12/26 10:55');
+      expect(res.items[0].startedAt).toBe(started.toISOString());
+      expect(res.items[0].endedAt).toBe(settled.toISOString());
+      expect(res.items[1].startDate).toBe('9/12/26 10:50');
+      expect(res.items[1].endDate).toBe('—');
+      expect(res.items[1].endedAt).toBeNull();
+    });
   });
 
   describe('getAdminPlayerQuestions', () => {
