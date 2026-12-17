@@ -2309,11 +2309,15 @@ async hasSubmittedLiveQuizForStream(
     return response.data;
   }
 
-  async getQuizAnswer(id: string) {
+  async getQuizAnswer(id: string, authHeader?: string) {
     try {
+      const headers: Record<string, string> = {
+        ...this.getGoServiceAuthHeaders(),
+        ...(authHeader ? { Authorization: authHeader } : {}),
+      };
       const response = await firstValueFrom(
         this.httpService.get(`${this.baseUrl}/quiz-answer/${id}`, {
-          headers: this.getGoServiceAuthHeaders(),
+          headers,
         }),
       );
       return response.data;
