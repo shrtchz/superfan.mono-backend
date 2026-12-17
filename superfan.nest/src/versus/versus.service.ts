@@ -243,9 +243,11 @@ export class VersusService {
     }
 
     const campaignId = String(config.campaignId || config.updatedAt || config.alertSendDate || 'default');
-    const updatedConfig = {
+    const updatedAt = String(config.updatedAt || now.toISOString());
+    const updatedConfig: Record<string, any> = {
       ...config,
       campaignId,
+      updatedAt,
       alertDispatchedAt: now.toISOString(),
     };
 
