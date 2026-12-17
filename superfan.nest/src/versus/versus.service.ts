@@ -484,15 +484,19 @@ export class VersusService {
 
     if (isJackpot) {
       this.assertJackpotEligibility(host);
+      this.assertJackpotEligibility(opponent);
 
       const activeJackpot = await this.getActiveJackpot();
       if (activeJackpot?.isActive === false) {
         throw new ForbiddenException('The Versus Jackpot is currently inactive');
       }
 
-      if (isNaN(jackpot) || jackpot <= 0) {
-        jackpot = Number(activeJackpot?.unitPayPerMatch) || 2145.92;
+      const configuredUnitPay = Number(activeJackpot?.unitPayPerMatch);
+      if (!Number.isFinite(configuredUnitPay) || configuredUnitPay <= 0) {
+        throw new BadRequestException('Versus Jackpot payout is not configured');
       }
+      // Never trust client-supplied jackpot amount on app-funded jackpot matches
+      jackpot = Math.round(configuredUnitPay * 100) / 100;
       hostShare = 0;
       opponentShare = 0;
     } else {
@@ -506,9 +510,11 @@ export class VersusService {
         throw new BadRequestException("Opponent's contribution must be a positive number");
       }
 
+      hostShare = Math.round(hostShare * 100) / 100;
+      opponentShare = Math.round(opponentShare * 100) / 100;
+      jackpot = Math.round(jackpot * 100) / 100;
       const sum = Math.round((hostShare + opponentShare) * 100) / 100;
-      const roundedJackpot = Math.round(jackpot * 100) / 100;
-      if (Math.abs(sum - roundedJackpot) > 0.01) {
+      if (sum !== jackpot) {
         throw new BadRequestException(
           `Host contribution (₦${hostShare}) and opponent contribution (₦${opponentShare}) must sum exactly to jackpot (₦${jackpot})`,
         );
@@ -683,6 +689,25 @@ export class VersusService {
 
       if (request.escrowStatus !== 'HELD') {
         return { refunded: false, request };
+      }
+
+      // Atomic conditional claim prevents concurrent double-refunds under READ COMMITTED
+      if (typeof (tx.versusRequest as any).updateMany === 'function') {
+        const claimed = await tx.versusRequest.updateMany({
+          where: {
+            id: requestId,
+            status: { in: ['PENDING', 'ACCEPTED'] },
+            escrowStatus: 'HELD',
+          },
+          data: {
+            status: newStatus,
+            escrowStatus: 'REFUNDED',
+            refundTxRef: refundRef,
+          },
+        });
+        if (claimed.count === 0) {
+          return { refunded: false, request };
+        }
       }
 
       const updated = await tx.versusRequest.update({
@@ -1000,11 +1025,35 @@ export class VersusService {
       }
     }
 
+    // Extend Live 1v1 expiry by a full 60s upon accept so the host has time to click Start
+    const refreshedExpiresAt =
+      request.mode === 'LIVE_1V1'
+        ? new Date(Date.now() + 60 * 1000)
+        : request.expiresAt;
+
+    if (typeof (this.prisma.versusRequest as any).updateMany === 'function') {
+      const claimed = await this.prisma.versusRequest.updateMany({
+        where: {
+          id: requestId,
+          status: { in: ['PENDING', 'ACCEPTED'] },
+        },
+        data: {
+          opponentReady: true,
+          status: 'ACCEPTED',
+          expiresAt: refreshedExpiresAt,
+        },
+      });
+      if (claimed.count === 0) {
+        throw new BadRequestException('This versus request is no longer active');
+      }
+    }
+
     const updated = await this.prisma.versusRequest.update({
       where: { id: requestId },
       data: {
         opponentReady: true,
         status: 'ACCEPTED',
+        expiresAt: refreshedExpiresAt,
       },
       include: {
         host: { select: { id: true, username: true, profilePicture: true, firstName: true, lastName: true } },
@@ -1072,6 +1121,34 @@ export class VersusService {
     });
     const matchRef = `MATCH_${Date.now()}_${randomBytes(4).toString('hex').toUpperCase()}`;
 
+    if (typeof (this.prisma.versusRequest as any).updateMany === 'function') {
+      const claimed = await this.prisma.versusRequest.updateMany({
+        where: {
+          id: requestId,
+          status: { in: ['PENDING', 'ACCEPTED'] },
+        },
+        data: {
+          status: 'STARTED',
+          startedAt: now,
+          matchReference: matchRef,
+          questions: JSON.parse(JSON.stringify(questionPack.quizzes)) as Prisma.InputJsonValue,
+        },
+      });
+      if (claimed.count === 0) {
+        const existing = await this.prisma.versusRequest.findUnique({
+          where: { id: requestId },
+          include: {
+            host: { select: { id: true, username: true, profilePicture: true, firstName: true, lastName: true } },
+            opponent: { select: { id: true, username: true, profilePicture: true, firstName: true, lastName: true } },
+          },
+        });
+        if (existing?.status === 'STARTED') {
+          return existing;
+        }
+        throw new BadRequestException('Cannot start match: status changed concurrently');
+      }
+    }
+
     const updated = await this.prisma.versusRequest.update({
       where: { id: requestId },
       data: {
@@ -1085,6 +1162,18 @@ export class VersusService {
         opponent: { select: { id: true, username: true, profilePicture: true, firstName: true, lastName: true } },
       },
     });
+
+    try {
+      await this.notificationService.createVersusNotification(
+        request.opponentId,
+        'Versus Match Started!',
+        `@${updated.host?.username || 'Your opponent'} started your ${updated.mode === 'LIVE_1V1' ? 'Live 1v1' : 'Schedule H2H'} match! Tap to play now.`,
+        'versus_match_started',
+        `versus_started_${updated.id}_${request.opponentId}`,
+      );
+    } catch (err: any) {
+      this.logger.warn(`Failed to send versus_match_started notification: ${err?.message || err}`);
+    }
 
     this.emitVersusEvent(request.hostId, request.opponentId, 'versus:started', updated);
     this.emitVersusEvent(request.hostId, request.opponentId, 'versus:updated', updated);
@@ -1153,8 +1242,12 @@ export class VersusService {
       throw new ForbiddenException('You are not a participant in this versus match');
     }
 
-    if (['CANCELLED', 'DECLINED', 'EXPIRED'].includes(request.status)) {
+    if (request.status !== 'STARTED' && request.status !== 'COMPLETED') {
       throw new BadRequestException(`Cannot submit results for ${request.status.toLowerCase()} match`);
+    }
+
+    if (!request.opponentFunded) {
+      throw new BadRequestException('Cannot submit results: opponent has not funded this match');
     }
 
     const isHost = request.hostId === userId;
@@ -1168,7 +1261,7 @@ export class VersusService {
       return this.getMatchResult(userId, requestId);
     }
 
-    // Lock caller's score
+    // Lock caller's score (never allow clients to overwrite server-assigned questions)
     const updated = await this.prisma.versusRequest.update({
       where: { id: requestId },
       data: isHost
@@ -1179,7 +1272,6 @@ export class VersusService {
             hostStreak: dto.streak,
             hostCompletedAt: now,
             ...(dto.answers ? { hostAnswers: dto.answers } : {}),
-            ...(dto.questions ? { questions: dto.questions } : {}),
           }
         : {
             opponentScore: dto.score,
@@ -1188,7 +1280,6 @@ export class VersusService {
             opponentStreak: dto.streak,
             opponentCompletedAt: now,
             ...(dto.answers ? { opponentAnswers: dto.answers } : {}),
-            ...(dto.questions ? { questions: dto.questions } : {}),
           },
       include: {
         host: { select: { id: true, username: true, profilePicture: true, firstName: true, lastName: true } },
@@ -1206,12 +1297,25 @@ export class VersusService {
       return this.finalizeMatchAndPayout(requestId);
     }
 
-    // First finisher: emit result_locked
+    // First finisher: emit result_locked without leaking scores/answers to the still-playing opponent
     this.emitVersusEvent(request.hostId, request.opponentId, 'versus:result_locked', {
       requestId: updated.id,
       completedUserId: userId,
     });
-    this.emitVersusEvent(request.hostId, request.opponentId, 'versus:updated', updated);
+    const sanitizedUpdate = {
+      ...updated,
+      hostScore: null,
+      hostTimeSeconds: null,
+      hostAccuracy: null,
+      hostStreak: null,
+      hostAnswers: null,
+      opponentScore: null,
+      opponentTimeSeconds: null,
+      opponentAccuracy: null,
+      opponentStreak: null,
+      opponentAnswers: null,
+    };
+    this.emitVersusEvent(request.hostId, request.opponentId, 'versus:updated', sanitizedUpdate);
 
     return this.getMatchResult(userId, requestId);
   }
@@ -1261,18 +1365,46 @@ export class VersusService {
       const { outcome } = determineVersusWinner(hostMetrics, oppMetrics);
       const now = new Date();
 
+      // Atomic conditional claim prevents concurrent double-payout when both players finish together
+      if (typeof (tx.versusRequest as any).updateMany === 'function') {
+        const claimed = await tx.versusRequest.updateMany({
+          where: {
+            id: requestId,
+            payoutStatus: 'UNPAID',
+          },
+          data: {
+            payoutStatus: outcome === 'DRAW' ? 'REFUNDED' : 'PAID',
+            payoutTxRef,
+          },
+        });
+        if (claimed.count === 0) {
+          return match;
+        }
+      }
+
       if (outcome === 'HOST_WON') {
         const winnerId = match.hostId;
         const prize = match.jackpot;
 
-        // Credit full jackpot to winner's Savings Account (savingsBalance)
-        await tx.wallet.update({
-          where: { userId: winnerId },
-          data: {
-            savingsBalance: { increment: prize },
-                        balance: { increment: prize },
-          },
-        });
+        // Credit full jackpot to winner's Savings Account (create wallet if missing)
+        if (typeof (tx.wallet as any).upsert === 'function') {
+          await tx.wallet.upsert({
+            where: { userId: winnerId },
+            create: { userId: winnerId, savingsBalance: prize, balance: prize },
+            update: {
+              savingsBalance: { increment: prize },
+              balance: { increment: prize },
+            },
+          });
+        } else {
+          await tx.wallet.update({
+            where: { userId: winnerId },
+            data: {
+              savingsBalance: { increment: prize },
+              balance: { increment: prize },
+            },
+          });
+        }
 
         // Record immutable ledger payout
         await tx.walletTransaction.create({
@@ -1313,14 +1445,25 @@ export class VersusService {
         const winnerId = match.opponentId;
         const prize = match.jackpot;
 
-        // Credit full jackpot to winner's Savings Account (savingsBalance)
-        await tx.wallet.update({
-          where: { userId: winnerId },
-          data: {
-            savingsBalance: { increment: prize },
-                        balance: { increment: prize },
-          },
-        });
+        // Credit full jackpot to winner's Savings Account (create wallet if missing)
+        if (typeof (tx.wallet as any).upsert === 'function') {
+          await tx.wallet.upsert({
+            where: { userId: winnerId },
+            create: { userId: winnerId, savingsBalance: prize, balance: prize },
+            update: {
+              savingsBalance: { increment: prize },
+              balance: { increment: prize },
+            },
+          });
+        } else {
+          await tx.wallet.update({
+            where: { userId: winnerId },
+            data: {
+              savingsBalance: { increment: prize },
+              balance: { increment: prize },
+            },
+          });
+        }
 
         // Record immutable ledger payout
         await tx.walletTransaction.create({
@@ -1492,10 +1635,11 @@ export class VersusService {
     }
 
     const isHost = match.hostId === userId;
+    const callerFinished = Boolean(isHost ? match.hostCompletedAt : match.opponentCompletedAt);
     const opponentFinished = Boolean(isHost ? match.opponentCompletedAt : match.hostCompletedAt);
 
-    // Mask opponent metrics if opponent has not yet completed
-    if (!opponentFinished && match.status !== 'COMPLETED') {
+    // Mask opponent metrics & answers until BOTH players have finished (prevents live cheating)
+    if ((!callerFinished || !opponentFinished) && match.status !== 'COMPLETED') {
       return {
         ...match,
         ...(isHost
@@ -1504,12 +1648,14 @@ export class VersusService {
               opponentTimeSeconds: null,
               opponentAccuracy: null,
               opponentStreak: null,
+              opponentAnswers: null,
             }
           : {
               hostScore: null,
               hostTimeSeconds: null,
               hostAccuracy: null,
               hostStreak: null,
+              hostAnswers: null,
             }),
       };
     }
@@ -1799,6 +1945,15 @@ export class VersusService {
       throw new ForbiddenException('Not authorized');
     }
 
+    if (request.status !== 'PENDING' && request.status !== 'ACCEPTED') {
+      throw new BadRequestException(`Cannot change ready state for ${request.status.toLowerCase()} match`);
+    }
+
+    if (request.expiresAt <= new Date()) {
+      await this.refundEscrow(requestId, 'EXPIRED');
+      throw new BadRequestException('This versus request has expired');
+    }
+
     if (userId === request.opponentId && !request.opponentFunded && dto.ready) {
       throw new BadRequestException('You must fund your contribution before marking ready');
     }
@@ -1837,7 +1992,7 @@ export class VersusService {
       throw new ForbiddenException('You are not a participant in this versus match');
     }
 
-    if (request.status === 'PENDING' && request.expiresAt <= now) {
+    if ((request.status === 'PENDING' || request.status === 'ACCEPTED') && request.expiresAt <= now) {
       const { request: expired } = await this.refundEscrow(requestId, 'EXPIRED');
       return expired;
     }

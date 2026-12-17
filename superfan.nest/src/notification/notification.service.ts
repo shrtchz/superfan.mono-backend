@@ -343,6 +343,18 @@ export class NotificationService {
   }
 
   private versusIdempotencyKeys = new Set<string>();
+  private static readonly MAX_VERSUS_IDEMPOTENCY_KEYS = 10_000;
+  private static readonly VERSUS_DEDUP_WINDOW_MS = 2 * 60 * 1000;
+
+  private rememberVersusIdempotencyKey(key: string) {
+    if (this.versusIdempotencyKeys.size >= NotificationService.MAX_VERSUS_IDEMPOTENCY_KEYS) {
+      const oldest = this.versusIdempotencyKeys.values().next().value;
+      if (oldest !== undefined) {
+        this.versusIdempotencyKeys.delete(oldest);
+      }
+    }
+    this.versusIdempotencyKeys.add(key);
+  }
 
   async createVersusNotification(
     userId: number,
@@ -356,21 +368,23 @@ export class NotificationService {
     }
 
     const sanitizedMessage = this.sanitizeText(message);
+    const dedupSince = new Date(Date.now() - NotificationService.VERSUS_DEDUP_WINDOW_MS);
     const existing = await prisma.notification.findFirst({
       where: {
         userId,
         type,
         message: sanitizedMessage,
+        createdAt: { gte: dedupSince },
       },
       orderBy: { createdAt: 'desc' },
     });
 
     if (existing) {
-      this.versusIdempotencyKeys.add(idempotencyKey);
+      this.rememberVersusIdempotencyKey(idempotencyKey);
       return existing;
     }
 
-    this.versusIdempotencyKeys.add(idempotencyKey);
+    this.rememberVersusIdempotencyKey(idempotencyKey);
     return this.createNotification(userId, title, message, type);
   }
 
@@ -390,7 +404,7 @@ export class NotificationService {
     const title = 'New Versus Request!';
     const msg =
       formattedMode === 'Schedule H2H'
-        ? `New Versus request! @${cleanHost} challenged you to a Schedule H2H for a ₦${formattedJackpot} jackpot. It starts in 48hrs. Tap to respond.`
+        ? `New Versus request! @${cleanHost} challenged you to a Schedule H2H for a ₦${formattedJackpot} jackpot. Expires in 48hrs. Tap to respond.`
         : `New Versus request! @${cleanHost} challenged you to a Live 1v1 for a ₦${formattedJackpot} jackpot. Tap to respond.`;
 
     const idempotencyKey = `versus_${versusId}_request_received_${opponentId}`;
