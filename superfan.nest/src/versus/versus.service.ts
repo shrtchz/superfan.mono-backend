@@ -499,6 +499,27 @@ export class VersusService {
       jackpot = Math.round(configuredUnitPay * 100) / 100;
       hostShare = 0;
       opponentShare = 0;
+
+      // Enforce Jackpot campaign disbursement budget cap
+      const maxBudget = Number(activeJackpot?.amountToDisburse || 0);
+      if (maxBudget > 0 && typeof (this.prisma.versusRequest as any).aggregate === 'function') {
+        const campaignStart = activeJackpot?.updatedAt
+          ? new Date(activeJackpot.updatedAt)
+          : new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const committed = await this.prisma.versusRequest.aggregate({
+          _sum: { jackpot: true },
+          where: {
+            hostShare: 0,
+            opponentShare: 0,
+            status: { in: ['PENDING', 'ACCEPTED', 'STARTED', 'COMPLETED'] },
+            createdAt: { gte: campaignStart },
+          },
+        });
+        const totalCommitted = Number(committed?._sum?.jackpot || 0);
+        if (totalCommitted + jackpot > maxBudget) {
+          throw new ForbiddenException('The Versus Jackpot pool has been exhausted');
+        }
+      }
     } else {
       if (isNaN(jackpot) || jackpot <= 0) {
         throw new BadRequestException('Jackpot must be a positive number');
@@ -578,7 +599,33 @@ export class VersusService {
           );
         }
 
-        if (accountType === 'savings') {
+        // Atomic conditional wallet debit prevents concurrent double-spend
+        if (typeof (tx.wallet as any).updateMany === 'function') {
+          const debited = await tx.wallet.updateMany({
+            where: {
+              userId: hostUserId,
+              ...(accountType === 'savings'
+                ? { savingsBalance: { gte: hostShare } }
+                : { checkingBalance: { gte: hostShare } }),
+            },
+            data:
+              accountType === 'savings'
+                ? {
+                    savingsBalance: { decrement: hostShare },
+                    balance: { decrement: hostShare },
+                  }
+                : {
+                    checkingBalance: { decrement: hostShare },
+                    balance: { decrement: hostShare },
+                  },
+          });
+          if (debited.count === 0) {
+            const accountLabel = accountType === 'savings' ? 'Savings' : 'Checking';
+            throw new BadRequestException(
+              `Insufficient ${accountLabel} balance. Required: ₦${hostShare.toLocaleString()}`,
+            );
+          }
+        } else if (accountType === 'savings') {
           await tx.wallet.update({
             where: { userId: hostUserId },
             data: {
@@ -889,6 +936,24 @@ export class VersusService {
         throw new BadRequestException('This versus request has expired');
       }
 
+      // Atomic conditional claim prevents concurrent double-debit on opponent funding
+      if (typeof (tx.versusRequest as any).updateMany === 'function') {
+        const claimed = await tx.versusRequest.updateMany({
+          where: {
+            id: requestId,
+            opponentFunded: false,
+            status: { in: ['PENDING', 'ACCEPTED'] },
+          },
+          data: {
+            opponentFunded: true,
+            opponentFundingAccount: accountType,
+          },
+        });
+        if (claimed.count === 0) {
+          return { updated: freshRequest, alreadyFunded: true };
+        }
+      }
+
       let wallet = await tx.wallet.findUnique({
         where: { userId: opponentUserId },
       });
@@ -925,7 +990,33 @@ export class VersusService {
         );
       }
 
-      if (accountType === 'savings') {
+      // Atomic conditional wallet debit prevents concurrent double-spend
+      if (typeof (tx.wallet as any).updateMany === 'function') {
+        const debited = await tx.wallet.updateMany({
+          where: {
+            userId: opponentUserId,
+            ...(accountType === 'savings'
+              ? { savingsBalance: { gte: freshRequest.opponentShare } }
+              : { checkingBalance: { gte: freshRequest.opponentShare } }),
+          },
+          data:
+            accountType === 'savings'
+              ? {
+                  savingsBalance: { decrement: freshRequest.opponentShare },
+                  balance: { decrement: freshRequest.opponentShare },
+                }
+              : {
+                  checkingBalance: { decrement: freshRequest.opponentShare },
+                  balance: { decrement: freshRequest.opponentShare },
+                },
+        });
+        if (debited.count === 0) {
+          const accountLabel = accountType === 'savings' ? 'Savings' : 'Checking';
+          throw new BadRequestException(
+            `Insufficient ${accountLabel} balance. Required: ₦${freshRequest.opponentShare.toLocaleString()}`,
+          );
+        }
+      } else if (accountType === 'savings') {
         await tx.wallet.update({
           where: { userId: opponentUserId },
           data: {
@@ -1261,23 +1352,68 @@ export class VersusService {
       return this.getMatchResult(userId, requestId);
     }
 
+    // Server-side integrity checks & clamping on submitted metrics
+    const storedQuestions = Array.isArray(request.questions) ? (request.questions as any[]) : [];
+    const totalQuestions =
+      storedQuestions.length > 0 ? storedQuestions.length : Math.max(1, request.questionsCount || 5);
+    const maxDurationSeconds = Math.max(60, (request.durationMinutes || 5) * 60);
+    const serverElapsedSeconds = request.startedAt
+      ? Math.max(1, Math.min(maxDurationSeconds, Math.round((now.getTime() - new Date(request.startedAt).getTime()) / 1000)))
+      : null;
+
+    let validatedScore = Math.max(0, Math.min(totalQuestions, Math.round(Number(dto.score) || 0)));
+    let validatedAccuracy = Math.max(0, Math.min(100, Number(dto.accuracy) || 0));
+    const validatedStreak = Math.max(0, Math.min(totalQuestions, Math.round(Number(dto.streak) || 0)));
+    let validatedTimeSeconds = Math.max(0, Math.min(maxDurationSeconds, Number(dto.timeSeconds) || 0));
+
+    // Prevent forged sub-second time submissions when server clock shows much longer elapsed time
+    if (serverElapsedSeconds !== null && validatedTimeSeconds < serverElapsedSeconds - 15) {
+      validatedTimeSeconds = serverElapsedSeconds;
+    }
+
+    // If stored questions contain answer keys and answers were supplied, grade authoritatively on the server
+    if (storedQuestions.length > 0 && Array.isArray(dto.answers) && dto.answers.length > 0) {
+      const answerKeyMap = new Map<string, string>();
+      for (const q of storedQuestions) {
+        const qId = String(q?.id ?? q?._id ?? q?.quizId ?? '').trim();
+        const key = String(q?.correctAnswer ?? q?.answer ?? '').trim().toLowerCase();
+        if (qId && key) answerKeyMap.set(qId, key);
+      }
+      if (answerKeyMap.size > 0) {
+        let serverCorrect = 0;
+        const seenQuestionIds = new Set<string>();
+        for (const ans of dto.answers) {
+          const qId = String(ans?.questionId ?? ans?.quizId ?? ans?.id ?? '').trim();
+          if (!qId || seenQuestionIds.has(qId)) continue;
+          seenQuestionIds.add(qId);
+          const expected = answerKeyMap.get(qId);
+          const selected = String(ans?.selectedAnswer ?? ans?.answer ?? '').trim().toLowerCase();
+          if (expected && selected && selected === expected) {
+            serverCorrect++;
+          }
+        }
+        validatedScore = serverCorrect;
+        validatedAccuracy = Math.round((serverCorrect / totalQuestions) * 10000) / 100;
+      }
+    }
+
     // Lock caller's score (never allow clients to overwrite server-assigned questions)
     const updated = await this.prisma.versusRequest.update({
       where: { id: requestId },
       data: isHost
         ? {
-            hostScore: dto.score,
-            hostTimeSeconds: dto.timeSeconds,
-            hostAccuracy: dto.accuracy,
-            hostStreak: dto.streak,
+            hostScore: validatedScore,
+            hostTimeSeconds: validatedTimeSeconds,
+            hostAccuracy: validatedAccuracy,
+            hostStreak: validatedStreak,
             hostCompletedAt: now,
             ...(dto.answers ? { hostAnswers: dto.answers } : {}),
           }
         : {
-            opponentScore: dto.score,
-            opponentTimeSeconds: dto.timeSeconds,
-            opponentAccuracy: dto.accuracy,
-            opponentStreak: dto.streak,
+            opponentScore: validatedScore,
+            opponentTimeSeconds: validatedTimeSeconds,
+            opponentAccuracy: validatedAccuracy,
+            opponentStreak: validatedStreak,
             opponentCompletedAt: now,
             ...(dto.answers ? { opponentAnswers: dto.answers } : {}),
           },
@@ -2040,6 +2176,7 @@ export class VersusService {
         status: { in: ['PENDING', 'ACCEPTED'] },
         expiresAt: { lte: now },
       },
+      orderBy: { expiresAt: 'asc' },
       include: {
         host: { select: { id: true, username: true } },
         opponent: { select: { id: true, username: true } },
@@ -2059,8 +2196,82 @@ export class VersusService {
       }
     }
 
+    // Sweep abandoned STARTED matches (past durationMinutes + 5min grace period) so escrow never stays locked forever
+    const abandonedCutoff = new Date(now.getTime() - 6 * 60 * 1000);
+    const startedCandidates = await this.prisma.versusRequest.findMany({
+      where: {
+        status: 'STARTED',
+        startedAt: { lte: abandonedCutoff },
+      },
+      orderBy: { startedAt: 'asc' },
+      take: 50,
+    });
+
+    for (const match of startedCandidates) {
+      try {
+        const durationMs = Math.max(1, match.durationMinutes || 5) * 60 * 1000;
+        const graceMs = 5 * 60 * 1000;
+        if (!match.startedAt || match.startedAt.getTime() + durationMs + graceMs > now.getTime()) {
+          continue;
+        }
+
+        const hostDone = Boolean(match.hostCompletedAt);
+        const oppDone = Boolean(match.opponentCompletedAt);
+        const maxSecs = Math.max(60, (match.durationMinutes || 5) * 60);
+
+        if (hostDone && !oppDone) {
+          await this.prisma.versusRequest.update({
+            where: { id: match.id },
+            data: {
+              opponentScore: 0,
+              opponentTimeSeconds: maxSecs,
+              opponentAccuracy: 0,
+              opponentStreak: 0,
+              opponentCompletedAt: now,
+            },
+          });
+          await this.finalizeMatchAndPayout(match.id);
+          count++;
+        } else if (!hostDone && oppDone) {
+          await this.prisma.versusRequest.update({
+            where: { id: match.id },
+            data: {
+              hostScore: 0,
+              hostTimeSeconds: maxSecs,
+              hostAccuracy: 0,
+              hostStreak: 0,
+              hostCompletedAt: now,
+            },
+          });
+          await this.finalizeMatchAndPayout(match.id);
+          count++;
+        } else if (!hostDone && !oppDone) {
+          // Neither player submitted — settle as draw so both stakes are refunded to original accounts
+          await this.prisma.versusRequest.update({
+            where: { id: match.id },
+            data: {
+              hostScore: 0,
+              hostTimeSeconds: maxSecs,
+              hostAccuracy: 0,
+              hostStreak: 0,
+              hostCompletedAt: now,
+              opponentScore: 0,
+              opponentTimeSeconds: maxSecs,
+              opponentAccuracy: 0,
+              opponentStreak: 0,
+              opponentCompletedAt: now,
+            },
+          });
+          await this.finalizeMatchAndPayout(match.id);
+          count++;
+        }
+      } catch (err: any) {
+        this.logger.error(`Error settling abandoned versus match ${match.id}: ${err.message}`);
+      }
+    }
+
     if (count > 0) {
-      this.logger.log(`Versus expiry sweep: refunded ${count} expired requests.`);
+      this.logger.log(`Versus expiry sweep: settled/refunded ${count} requests.`);
     }
 
     return count;
