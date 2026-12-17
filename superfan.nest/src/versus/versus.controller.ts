@@ -215,7 +215,11 @@ export class VersusController {
     if (!userId || isNaN(userId)) {
       throw new UnauthorizedException('User not authenticated');
     }
-    return this.versusService.startRequest(userId, id);
+    const authHeader =
+      typeof req.headers?.authorization === 'string'
+        ? req.headers.authorization
+        : undefined;
+    return this.versusService.startRequest(userId, id, authHeader);
   }
 
   @Post(':id/ready')
