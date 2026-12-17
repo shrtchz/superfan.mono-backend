@@ -484,17 +484,42 @@ export class VersusService {
 
     if (isJackpot) {
       this.assertJackpotEligibility(host);
+      this.assertJackpotEligibility(opponent);
 
       const activeJackpot = await this.getActiveJackpot();
       if (activeJackpot?.isActive === false) {
         throw new ForbiddenException('The Versus Jackpot is currently inactive');
       }
 
-      if (isNaN(jackpot) || jackpot <= 0) {
-        jackpot = Number(activeJackpot?.unitPayPerMatch) || 2145.92;
+      const configuredUnitPay = Number(activeJackpot?.unitPayPerMatch);
+      if (!Number.isFinite(configuredUnitPay) || configuredUnitPay <= 0) {
+        throw new BadRequestException('Versus Jackpot payout is not configured');
       }
+      // Never trust client-supplied jackpot amount on app-funded jackpot matches
+      jackpot = Math.round(configuredUnitPay * 100) / 100;
       hostShare = 0;
       opponentShare = 0;
+
+      // Enforce Jackpot campaign disbursement budget cap
+      const maxBudget = Number(activeJackpot?.amountToDisburse || 0);
+      if (maxBudget > 0 && typeof (this.prisma.versusRequest as any).aggregate === 'function') {
+        const campaignStart = activeJackpot?.updatedAt
+          ? new Date(activeJackpot.updatedAt)
+          : new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const committed = await this.prisma.versusRequest.aggregate({
+          _sum: { jackpot: true },
+          where: {
+            hostShare: 0,
+            opponentShare: 0,
+            status: { in: ['PENDING', 'ACCEPTED', 'STARTED', 'COMPLETED'] },
+            createdAt: { gte: campaignStart },
+          },
+        });
+        const totalCommitted = Number(committed?._sum?.jackpot || 0);
+        if (totalCommitted + jackpot > maxBudget) {
+          throw new ForbiddenException('The Versus Jackpot pool has been exhausted');
+        }
+      }
     } else {
       if (isNaN(jackpot) || jackpot <= 0) {
         throw new BadRequestException('Jackpot must be a positive number');
@@ -506,9 +531,11 @@ export class VersusService {
         throw new BadRequestException("Opponent's contribution must be a positive number");
       }
 
+      hostShare = Math.round(hostShare * 100) / 100;
+      opponentShare = Math.round(opponentShare * 100) / 100;
+      jackpot = Math.round(jackpot * 100) / 100;
       const sum = Math.round((hostShare + opponentShare) * 100) / 100;
-      const roundedJackpot = Math.round(jackpot * 100) / 100;
-      if (Math.abs(sum - roundedJackpot) > 0.01) {
+      if (sum !== jackpot) {
         throw new BadRequestException(
           `Host contribution (₦${hostShare}) and opponent contribution (₦${opponentShare}) must sum exactly to jackpot (₦${jackpot})`,
         );
@@ -572,7 +599,33 @@ export class VersusService {
           );
         }
 
-        if (accountType === 'savings') {
+        // Atomic conditional wallet debit prevents concurrent double-spend
+        if (typeof (tx.wallet as any).updateMany === 'function') {
+          const debited = await tx.wallet.updateMany({
+            where: {
+              userId: hostUserId,
+              ...(accountType === 'savings'
+                ? { savingsBalance: { gte: hostShare } }
+                : { checkingBalance: { gte: hostShare } }),
+            },
+            data:
+              accountType === 'savings'
+                ? {
+                    savingsBalance: { decrement: hostShare },
+                    balance: { decrement: hostShare },
+                  }
+                : {
+                    checkingBalance: { decrement: hostShare },
+                    balance: { decrement: hostShare },
+                  },
+          });
+          if (debited.count === 0) {
+            const accountLabel = accountType === 'savings' ? 'Savings' : 'Checking';
+            throw new BadRequestException(
+              `Insufficient ${accountLabel} balance. Required: ₦${hostShare.toLocaleString()}`,
+            );
+          }
+        } else if (accountType === 'savings') {
           await tx.wallet.update({
             where: { userId: hostUserId },
             data: {
@@ -683,6 +736,25 @@ export class VersusService {
 
       if (request.escrowStatus !== 'HELD') {
         return { refunded: false, request };
+      }
+
+      // Atomic conditional claim prevents concurrent double-refunds under READ COMMITTED
+      if (typeof (tx.versusRequest as any).updateMany === 'function') {
+        const claimed = await tx.versusRequest.updateMany({
+          where: {
+            id: requestId,
+            status: { in: ['PENDING', 'ACCEPTED'] },
+            escrowStatus: 'HELD',
+          },
+          data: {
+            status: newStatus,
+            escrowStatus: 'REFUNDED',
+            refundTxRef: refundRef,
+          },
+        });
+        if (claimed.count === 0) {
+          return { refunded: false, request };
+        }
       }
 
       const updated = await tx.versusRequest.update({
@@ -864,6 +936,24 @@ export class VersusService {
         throw new BadRequestException('This versus request has expired');
       }
 
+      // Atomic conditional claim prevents concurrent double-debit on opponent funding
+      if (typeof (tx.versusRequest as any).updateMany === 'function') {
+        const claimed = await tx.versusRequest.updateMany({
+          where: {
+            id: requestId,
+            opponentFunded: false,
+            status: { in: ['PENDING', 'ACCEPTED'] },
+          },
+          data: {
+            opponentFunded: true,
+            opponentFundingAccount: accountType,
+          },
+        });
+        if (claimed.count === 0) {
+          return { updated: freshRequest, alreadyFunded: true };
+        }
+      }
+
       let wallet = await tx.wallet.findUnique({
         where: { userId: opponentUserId },
       });
@@ -900,7 +990,33 @@ export class VersusService {
         );
       }
 
-      if (accountType === 'savings') {
+      // Atomic conditional wallet debit prevents concurrent double-spend
+      if (typeof (tx.wallet as any).updateMany === 'function') {
+        const debited = await tx.wallet.updateMany({
+          where: {
+            userId: opponentUserId,
+            ...(accountType === 'savings'
+              ? { savingsBalance: { gte: freshRequest.opponentShare } }
+              : { checkingBalance: { gte: freshRequest.opponentShare } }),
+          },
+          data:
+            accountType === 'savings'
+              ? {
+                  savingsBalance: { decrement: freshRequest.opponentShare },
+                  balance: { decrement: freshRequest.opponentShare },
+                }
+              : {
+                  checkingBalance: { decrement: freshRequest.opponentShare },
+                  balance: { decrement: freshRequest.opponentShare },
+                },
+        });
+        if (debited.count === 0) {
+          const accountLabel = accountType === 'savings' ? 'Savings' : 'Checking';
+          throw new BadRequestException(
+            `Insufficient ${accountLabel} balance. Required: ₦${freshRequest.opponentShare.toLocaleString()}`,
+          );
+        }
+      } else if (accountType === 'savings') {
         await tx.wallet.update({
           where: { userId: opponentUserId },
           data: {
@@ -1000,11 +1116,35 @@ export class VersusService {
       }
     }
 
+    // Extend Live 1v1 expiry by a full 60s upon accept so the host has time to click Start
+    const refreshedExpiresAt =
+      request.mode === 'LIVE_1V1'
+        ? new Date(Date.now() + 60 * 1000)
+        : request.expiresAt;
+
+    if (typeof (this.prisma.versusRequest as any).updateMany === 'function') {
+      const claimed = await this.prisma.versusRequest.updateMany({
+        where: {
+          id: requestId,
+          status: { in: ['PENDING', 'ACCEPTED'] },
+        },
+        data: {
+          opponentReady: true,
+          status: 'ACCEPTED',
+          expiresAt: refreshedExpiresAt,
+        },
+      });
+      if (claimed.count === 0) {
+        throw new BadRequestException('This versus request is no longer active');
+      }
+    }
+
     const updated = await this.prisma.versusRequest.update({
       where: { id: requestId },
       data: {
         opponentReady: true,
         status: 'ACCEPTED',
+        expiresAt: refreshedExpiresAt,
       },
       include: {
         host: { select: { id: true, username: true, profilePicture: true, firstName: true, lastName: true } },
@@ -1072,6 +1212,34 @@ export class VersusService {
     });
     const matchRef = `MATCH_${Date.now()}_${randomBytes(4).toString('hex').toUpperCase()}`;
 
+    if (typeof (this.prisma.versusRequest as any).updateMany === 'function') {
+      const claimed = await this.prisma.versusRequest.updateMany({
+        where: {
+          id: requestId,
+          status: { in: ['PENDING', 'ACCEPTED'] },
+        },
+        data: {
+          status: 'STARTED',
+          startedAt: now,
+          matchReference: matchRef,
+          questions: JSON.parse(JSON.stringify(questionPack.quizzes)) as Prisma.InputJsonValue,
+        },
+      });
+      if (claimed.count === 0) {
+        const existing = await this.prisma.versusRequest.findUnique({
+          where: { id: requestId },
+          include: {
+            host: { select: { id: true, username: true, profilePicture: true, firstName: true, lastName: true } },
+            opponent: { select: { id: true, username: true, profilePicture: true, firstName: true, lastName: true } },
+          },
+        });
+        if (existing?.status === 'STARTED') {
+          return existing;
+        }
+        throw new BadRequestException('Cannot start match: status changed concurrently');
+      }
+    }
+
     const updated = await this.prisma.versusRequest.update({
       where: { id: requestId },
       data: {
@@ -1085,6 +1253,18 @@ export class VersusService {
         opponent: { select: { id: true, username: true, profilePicture: true, firstName: true, lastName: true } },
       },
     });
+
+    try {
+      await this.notificationService.createVersusNotification(
+        request.opponentId,
+        'Versus Match Started!',
+        `@${updated.host?.username || 'Your opponent'} started your ${updated.mode === 'LIVE_1V1' ? 'Live 1v1' : 'Schedule H2H'} match! Tap to play now.`,
+        'versus_match_started',
+        `versus_started_${updated.id}_${request.opponentId}`,
+      );
+    } catch (err: any) {
+      this.logger.warn(`Failed to send versus_match_started notification: ${err?.message || err}`);
+    }
 
     this.emitVersusEvent(request.hostId, request.opponentId, 'versus:started', updated);
     this.emitVersusEvent(request.hostId, request.opponentId, 'versus:updated', updated);
@@ -1153,8 +1333,12 @@ export class VersusService {
       throw new ForbiddenException('You are not a participant in this versus match');
     }
 
-    if (['CANCELLED', 'DECLINED', 'EXPIRED'].includes(request.status)) {
+    if (request.status !== 'STARTED' && request.status !== 'COMPLETED') {
       throw new BadRequestException(`Cannot submit results for ${request.status.toLowerCase()} match`);
+    }
+
+    if (!request.opponentFunded) {
+      throw new BadRequestException('Cannot submit results: opponent has not funded this match');
     }
 
     const isHost = request.hostId === userId;
@@ -1168,27 +1352,70 @@ export class VersusService {
       return this.getMatchResult(userId, requestId);
     }
 
-    // Lock caller's score
+    // Server-side integrity checks & clamping on submitted metrics
+    const storedQuestions = Array.isArray(request.questions) ? (request.questions as any[]) : [];
+    const totalQuestions =
+      storedQuestions.length > 0 ? storedQuestions.length : Math.max(1, request.questionsCount || 5);
+    const maxDurationSeconds = Math.max(60, (request.durationMinutes || 5) * 60);
+    const serverElapsedSeconds = request.startedAt
+      ? Math.max(1, Math.min(maxDurationSeconds, Math.round((now.getTime() - new Date(request.startedAt).getTime()) / 1000)))
+      : null;
+
+    let validatedScore = Math.max(0, Math.min(totalQuestions, Math.round(Number(dto.score) || 0)));
+    let validatedAccuracy = Math.max(0, Math.min(100, Number(dto.accuracy) || 0));
+    const validatedStreak = Math.max(0, Math.min(totalQuestions, Math.round(Number(dto.streak) || 0)));
+    let validatedTimeSeconds = Math.max(0, Math.min(maxDurationSeconds, Number(dto.timeSeconds) || 0));
+
+    // Prevent forged sub-second time submissions when server clock shows much longer elapsed time
+    if (serverElapsedSeconds !== null && validatedTimeSeconds < serverElapsedSeconds - 15) {
+      validatedTimeSeconds = serverElapsedSeconds;
+    }
+
+    // If stored questions contain answer keys and answers were supplied, grade authoritatively on the server
+    if (storedQuestions.length > 0 && Array.isArray(dto.answers) && dto.answers.length > 0) {
+      const answerKeyMap = new Map<string, string>();
+      for (const q of storedQuestions) {
+        const qId = String(q?.id ?? q?._id ?? q?.quizId ?? '').trim();
+        const key = String(q?.correctAnswer ?? q?.answer ?? '').trim().toLowerCase();
+        if (qId && key) answerKeyMap.set(qId, key);
+      }
+      if (answerKeyMap.size > 0) {
+        let serverCorrect = 0;
+        const seenQuestionIds = new Set<string>();
+        for (const ans of dto.answers) {
+          const qId = String(ans?.questionId ?? ans?.quizId ?? ans?.id ?? '').trim();
+          if (!qId || seenQuestionIds.has(qId)) continue;
+          seenQuestionIds.add(qId);
+          const expected = answerKeyMap.get(qId);
+          const selected = String(ans?.selectedAnswer ?? ans?.answer ?? '').trim().toLowerCase();
+          if (expected && selected && selected === expected) {
+            serverCorrect++;
+          }
+        }
+        validatedScore = serverCorrect;
+        validatedAccuracy = Math.round((serverCorrect / totalQuestions) * 10000) / 100;
+      }
+    }
+
+    // Lock caller's score (never allow clients to overwrite server-assigned questions)
     const updated = await this.prisma.versusRequest.update({
       where: { id: requestId },
       data: isHost
         ? {
-            hostScore: dto.score,
-            hostTimeSeconds: dto.timeSeconds,
-            hostAccuracy: dto.accuracy,
-            hostStreak: dto.streak,
+            hostScore: validatedScore,
+            hostTimeSeconds: validatedTimeSeconds,
+            hostAccuracy: validatedAccuracy,
+            hostStreak: validatedStreak,
             hostCompletedAt: now,
             ...(dto.answers ? { hostAnswers: dto.answers } : {}),
-            ...(dto.questions ? { questions: dto.questions } : {}),
           }
         : {
-            opponentScore: dto.score,
-            opponentTimeSeconds: dto.timeSeconds,
-            opponentAccuracy: dto.accuracy,
-            opponentStreak: dto.streak,
+            opponentScore: validatedScore,
+            opponentTimeSeconds: validatedTimeSeconds,
+            opponentAccuracy: validatedAccuracy,
+            opponentStreak: validatedStreak,
             opponentCompletedAt: now,
             ...(dto.answers ? { opponentAnswers: dto.answers } : {}),
-            ...(dto.questions ? { questions: dto.questions } : {}),
           },
       include: {
         host: { select: { id: true, username: true, profilePicture: true, firstName: true, lastName: true } },
@@ -1206,12 +1433,25 @@ export class VersusService {
       return this.finalizeMatchAndPayout(requestId);
     }
 
-    // First finisher: emit result_locked
+    // First finisher: emit result_locked without leaking scores/answers to the still-playing opponent
     this.emitVersusEvent(request.hostId, request.opponentId, 'versus:result_locked', {
       requestId: updated.id,
       completedUserId: userId,
     });
-    this.emitVersusEvent(request.hostId, request.opponentId, 'versus:updated', updated);
+    const sanitizedUpdate = {
+      ...updated,
+      hostScore: null,
+      hostTimeSeconds: null,
+      hostAccuracy: null,
+      hostStreak: null,
+      hostAnswers: null,
+      opponentScore: null,
+      opponentTimeSeconds: null,
+      opponentAccuracy: null,
+      opponentStreak: null,
+      opponentAnswers: null,
+    };
+    this.emitVersusEvent(request.hostId, request.opponentId, 'versus:updated', sanitizedUpdate);
 
     return this.getMatchResult(userId, requestId);
   }
@@ -1261,18 +1501,46 @@ export class VersusService {
       const { outcome } = determineVersusWinner(hostMetrics, oppMetrics);
       const now = new Date();
 
+      // Atomic conditional claim prevents concurrent double-payout when both players finish together
+      if (typeof (tx.versusRequest as any).updateMany === 'function') {
+        const claimed = await tx.versusRequest.updateMany({
+          where: {
+            id: requestId,
+            payoutStatus: 'UNPAID',
+          },
+          data: {
+            payoutStatus: outcome === 'DRAW' ? 'REFUNDED' : 'PAID',
+            payoutTxRef,
+          },
+        });
+        if (claimed.count === 0) {
+          return match;
+        }
+      }
+
       if (outcome === 'HOST_WON') {
         const winnerId = match.hostId;
         const prize = match.jackpot;
 
-        // Credit full jackpot to winner's Savings Account (savingsBalance)
-        await tx.wallet.update({
-          where: { userId: winnerId },
-          data: {
-            savingsBalance: { increment: prize },
-                        balance: { increment: prize },
-          },
-        });
+        // Credit full jackpot to winner's Savings Account (create wallet if missing)
+        if (typeof (tx.wallet as any).upsert === 'function') {
+          await tx.wallet.upsert({
+            where: { userId: winnerId },
+            create: { userId: winnerId, savingsBalance: prize, balance: prize },
+            update: {
+              savingsBalance: { increment: prize },
+              balance: { increment: prize },
+            },
+          });
+        } else {
+          await tx.wallet.update({
+            where: { userId: winnerId },
+            data: {
+              savingsBalance: { increment: prize },
+              balance: { increment: prize },
+            },
+          });
+        }
 
         // Record immutable ledger payout
         await tx.walletTransaction.create({
@@ -1313,14 +1581,25 @@ export class VersusService {
         const winnerId = match.opponentId;
         const prize = match.jackpot;
 
-        // Credit full jackpot to winner's Savings Account (savingsBalance)
-        await tx.wallet.update({
-          where: { userId: winnerId },
-          data: {
-            savingsBalance: { increment: prize },
-                        balance: { increment: prize },
-          },
-        });
+        // Credit full jackpot to winner's Savings Account (create wallet if missing)
+        if (typeof (tx.wallet as any).upsert === 'function') {
+          await tx.wallet.upsert({
+            where: { userId: winnerId },
+            create: { userId: winnerId, savingsBalance: prize, balance: prize },
+            update: {
+              savingsBalance: { increment: prize },
+              balance: { increment: prize },
+            },
+          });
+        } else {
+          await tx.wallet.update({
+            where: { userId: winnerId },
+            data: {
+              savingsBalance: { increment: prize },
+              balance: { increment: prize },
+            },
+          });
+        }
 
         // Record immutable ledger payout
         await tx.walletTransaction.create({
@@ -1492,10 +1771,11 @@ export class VersusService {
     }
 
     const isHost = match.hostId === userId;
+    const callerFinished = Boolean(isHost ? match.hostCompletedAt : match.opponentCompletedAt);
     const opponentFinished = Boolean(isHost ? match.opponentCompletedAt : match.hostCompletedAt);
 
-    // Mask opponent metrics if opponent has not yet completed
-    if (!opponentFinished && match.status !== 'COMPLETED') {
+    // Mask opponent metrics & answers until BOTH players have finished (prevents live cheating)
+    if ((!callerFinished || !opponentFinished) && match.status !== 'COMPLETED') {
       return {
         ...match,
         ...(isHost
@@ -1504,12 +1784,14 @@ export class VersusService {
               opponentTimeSeconds: null,
               opponentAccuracy: null,
               opponentStreak: null,
+              opponentAnswers: null,
             }
           : {
               hostScore: null,
               hostTimeSeconds: null,
               hostAccuracy: null,
               hostStreak: null,
+              hostAnswers: null,
             }),
       };
     }
@@ -1799,6 +2081,15 @@ export class VersusService {
       throw new ForbiddenException('Not authorized');
     }
 
+    if (request.status !== 'PENDING' && request.status !== 'ACCEPTED') {
+      throw new BadRequestException(`Cannot change ready state for ${request.status.toLowerCase()} match`);
+    }
+
+    if (request.expiresAt <= new Date()) {
+      await this.refundEscrow(requestId, 'EXPIRED');
+      throw new BadRequestException('This versus request has expired');
+    }
+
     if (userId === request.opponentId && !request.opponentFunded && dto.ready) {
       throw new BadRequestException('You must fund your contribution before marking ready');
     }
@@ -1837,7 +2128,7 @@ export class VersusService {
       throw new ForbiddenException('You are not a participant in this versus match');
     }
 
-    if (request.status === 'PENDING' && request.expiresAt <= now) {
+    if ((request.status === 'PENDING' || request.status === 'ACCEPTED') && request.expiresAt <= now) {
       const { request: expired } = await this.refundEscrow(requestId, 'EXPIRED');
       return expired;
     }
@@ -1885,6 +2176,7 @@ export class VersusService {
         status: { in: ['PENDING', 'ACCEPTED'] },
         expiresAt: { lte: now },
       },
+      orderBy: { expiresAt: 'asc' },
       include: {
         host: { select: { id: true, username: true } },
         opponent: { select: { id: true, username: true } },
@@ -1904,8 +2196,82 @@ export class VersusService {
       }
     }
 
+    // Sweep abandoned STARTED matches (past durationMinutes + 5min grace period) so escrow never stays locked forever
+    const abandonedCutoff = new Date(now.getTime() - 6 * 60 * 1000);
+    const startedCandidates = await this.prisma.versusRequest.findMany({
+      where: {
+        status: 'STARTED',
+        startedAt: { lte: abandonedCutoff },
+      },
+      orderBy: { startedAt: 'asc' },
+      take: 50,
+    });
+
+    for (const match of startedCandidates) {
+      try {
+        const durationMs = Math.max(1, match.durationMinutes || 5) * 60 * 1000;
+        const graceMs = 5 * 60 * 1000;
+        if (!match.startedAt || match.startedAt.getTime() + durationMs + graceMs > now.getTime()) {
+          continue;
+        }
+
+        const hostDone = Boolean(match.hostCompletedAt);
+        const oppDone = Boolean(match.opponentCompletedAt);
+        const maxSecs = Math.max(60, (match.durationMinutes || 5) * 60);
+
+        if (hostDone && !oppDone) {
+          await this.prisma.versusRequest.update({
+            where: { id: match.id },
+            data: {
+              opponentScore: 0,
+              opponentTimeSeconds: maxSecs,
+              opponentAccuracy: 0,
+              opponentStreak: 0,
+              opponentCompletedAt: now,
+            },
+          });
+          await this.finalizeMatchAndPayout(match.id);
+          count++;
+        } else if (!hostDone && oppDone) {
+          await this.prisma.versusRequest.update({
+            where: { id: match.id },
+            data: {
+              hostScore: 0,
+              hostTimeSeconds: maxSecs,
+              hostAccuracy: 0,
+              hostStreak: 0,
+              hostCompletedAt: now,
+            },
+          });
+          await this.finalizeMatchAndPayout(match.id);
+          count++;
+        } else if (!hostDone && !oppDone) {
+          // Neither player submitted — settle as draw so both stakes are refunded to original accounts
+          await this.prisma.versusRequest.update({
+            where: { id: match.id },
+            data: {
+              hostScore: 0,
+              hostTimeSeconds: maxSecs,
+              hostAccuracy: 0,
+              hostStreak: 0,
+              hostCompletedAt: now,
+              opponentScore: 0,
+              opponentTimeSeconds: maxSecs,
+              opponentAccuracy: 0,
+              opponentStreak: 0,
+              opponentCompletedAt: now,
+            },
+          });
+          await this.finalizeMatchAndPayout(match.id);
+          count++;
+        }
+      } catch (err: any) {
+        this.logger.error(`Error settling abandoned versus match ${match.id}: ${err.message}`);
+      }
+    }
+
     if (count > 0) {
-      this.logger.log(`Versus expiry sweep: refunded ${count} expired requests.`);
+      this.logger.log(`Versus expiry sweep: settled/refunded ${count} requests.`);
     }
 
     return count;

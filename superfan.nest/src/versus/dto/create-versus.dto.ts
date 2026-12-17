@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsNumber, IsPositive, IsString, IsIn, IsOptional, IsBoolean, Min } from 'class-validator';
+import { IsNotEmpty, IsNumber, IsPositive, IsString, IsIn, IsOptional, IsBoolean, Min, Max } from 'class-validator';
 
 export class ConfigureJackpotDto {
   @IsNumber()
@@ -106,15 +106,23 @@ export class ToggleReadyDto {
 
 export class SubmitVersusResultDto {
   @IsNumber()
+  @Min(0)
+  @Max(500)
   score: number;
 
   @IsNumber()
+  @Min(0)
+  @Max(86400)
   timeSeconds: number;
 
   @IsNumber()
+  @Min(0)
+  @Max(100)
   accuracy: number;
 
   @IsNumber()
+  @Min(0)
+  @Max(500)
   streak: number;
 
   @IsOptional()
