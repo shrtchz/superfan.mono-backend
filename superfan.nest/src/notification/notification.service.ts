@@ -423,10 +423,15 @@ export class NotificationService {
     hostId: number,
     opponentUsername: string,
     versusId: number = 0,
+    mode: string = 'LIVE_1V1',
   ) {
     const cleanOpponent = String(opponentUsername || '').replace(/^@/, '').trim();
+    const isSchedule =
+      String(mode || '').toLowerCase().includes('schedule') ||
+      String(mode || '').toLowerCase().includes('h2h');
+    const formattedMode = isSchedule ? 'Schedule H2H' : 'Live 1v1';
     const title = 'Versus Request Accepted!';
-    const msg = `@${cleanOpponent} accepted your Versus request. Start the match when you're ready.`;
+    const msg = `@${cleanOpponent} accepted your ${formattedMode} Versus request. Start the match when you're ready.`;
 
     const idempotencyKey = `versus_${versusId}_request_accepted_${hostId}`;
     return this.createVersusNotification(

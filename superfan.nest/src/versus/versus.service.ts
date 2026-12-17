@@ -1190,6 +1190,7 @@ export class VersusService {
         updated.hostId,
         updated.opponent.username,
         updated.id,
+        updated.mode,
       );
     } catch (_) {}
 
