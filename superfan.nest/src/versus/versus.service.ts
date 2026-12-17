@@ -547,11 +547,42 @@ export class VersusService {
       : this.normalizeAccountType(dto.fundingAccount || 'savings');
     const mode = isJackpot ? 'LIVE_1V1' : this.normalizeMode(dto.mode);
 
-    const language = dto.language || host.languagePreference || 'Yoruba';
-    const subject = dto.subject || host.subjectPreference || 'General';
-    const level = dto.level || (host.testLevel as string) || 'Basic';
-    const questionsCount = dto.questionsCount || 5;
-    const durationMinutes = dto.durationMinutes || 5;
+    // Snapshot & lock the HOST's Test Quiz Settings onto the match (Live 1v1, Schedule H2H, Jackpot).
+    // Later changes to the host's settings only affect future matches; guest settings are ignored.
+    const parseHostQuestionCount = (pref: unknown): number | null => {
+      if (typeof pref === 'number' && Number.isFinite(pref) && pref > 0) return Math.round(pref);
+      if (typeof pref === 'string') {
+        const match = pref.trim().match(/^Q?(\d+)$/i);
+        if (match) {
+          const n = Number(match[1]);
+          if (Number.isFinite(n) && n > 0) return n;
+        }
+      }
+      return null;
+    };
+    const parseHostDurationMinutes = (pref: unknown): number | null => {
+      if (typeof pref === 'number' && Number.isFinite(pref) && pref > 0) return Math.round(pref);
+      if (typeof pref === 'string') {
+        const trimmed = pref.trim().toUpperCase();
+        if (trimmed === 'UNLIMITED') return 60;
+        const match = trimmed.match(/^T?(\d+)$/i);
+        if (match) {
+          const n = Number(match[1]);
+          if (Number.isFinite(n) && n > 0) return n;
+        }
+      }
+      return null;
+    };
+
+    const language = (host.languagePreference || dto.language || 'Yoruba').trim();
+    const subject = (host.subjectPreference || dto.subject || 'General').trim();
+    const level = String(host.testLevel || dto.level || 'Basic').trim();
+    const questionsCount =
+      parseHostQuestionCount((host as any).questionPreference) ??
+      (dto.questionsCount && dto.questionsCount > 0 ? Math.round(dto.questionsCount) : 5);
+    const durationMinutes =
+      parseHostDurationMinutes((host as any).timePreference) ??
+      (dto.durationMinutes && dto.durationMinutes > 0 ? Math.round(dto.durationMinutes) : 5);
 
     const now = new Date();
     const expiresAt =
@@ -694,12 +725,14 @@ export class VersusService {
     });
 
     try {
+      const settingsSummary = `${createdRequest.language} · ${createdRequest.subject} · ${createdRequest.level} · ${createdRequest.questionsCount} Questions · ${createdRequest.durationMinutes}m`;
       await this.notificationService.versusRequestSent(
         opponent.id,
         host.username,
         createdRequest.mode,
         jackpot,
         createdRequest.id,
+        settingsSummary,
       );
     } catch (_) {}
 
@@ -1208,8 +1241,8 @@ export class VersusService {
         languagePreference: request.language,
         subjectPreference: request.subject,
         testLevel: request.level,
-        questionCount: (request.questionsCount && request.questionsCount !== 25) ? request.questionsCount : 5,
-        timePreference: request.durationMinutes,
+        questionCount: request.questionsCount && request.questionsCount > 0 ? request.questionsCount : 5,
+        timePreference: request.durationMinutes && request.durationMinutes > 0 ? request.durationMinutes : 5,
       },
       authHeader,
     );
@@ -2459,11 +2492,14 @@ export class VersusService {
       const hostAnswers = Array.isArray(r.hostAnswers) ? r.hostAnswers : [];
       const oppAnswers = Array.isArray(r.opponentAnswers) ? r.opponentAnswers : [];
       const answeredCount = Math.max(hostAnswers.length, oppAnswers.length);
-      const computedQuestionCount = answeredCount > 0
-        ? answeredCount
-        : (actualQuestions.length > 0 && actualQuestions.length !== 25
-            ? actualQuestions.length
-            : (r.questionsCount && r.questionsCount !== 25 ? r.questionsCount : 5));
+      const computedQuestionCount =
+        actualQuestions.length > 0
+          ? actualQuestions.length
+          : r.questionsCount && r.questionsCount > 0
+            ? r.questionsCount
+            : answeredCount > 0
+              ? answeredCount
+              : 5;
 
       const startTimestamp = r.startedAt || (r.status !== 'PENDING' ? r.createdAt : null);
       const endTimestamp = r.settledAt || null;
