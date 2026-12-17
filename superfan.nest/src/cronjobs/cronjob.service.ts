@@ -30,6 +30,15 @@ export class CronJobService {
         }
     }
 
+    @Cron(CronExpression.EVERY_MINUTE)
+    async handleVersusJackpotAlertDispatch() {
+        try {
+            await this.versusService.dispatchDueJackpotAlerts();
+        } catch (error: any) {
+            this.logger.error(`Error dispatching versus jackpot alerts: ${error.message}`);
+        }
+    }
+
     @Cron(CronExpression.EVERY_10_MINUTES)
     async handleSubscriptionExpirySweep() {
         try {
