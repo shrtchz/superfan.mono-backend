@@ -975,13 +975,27 @@ func (s *QuizSessionV2Service) GradeLiveAnswer(req models.SaveAnswerV2Request) (
 		return nil, utils.NewAppError(http.StatusBadRequest, "INVALID_ANSWER", "selectedAnswer is required.")
 	}
 
+	now, err := lagosNow()
+	if err != nil {
+		return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to resolve timezone")
+	}
+
+	liveQuiz, liveErr := s.quizService.GetLiveQuiz(questionID)
+	if liveErr == nil && liveQuiz != nil {
+		if !liveQuiz.QuizScheduleDate.IsZero() && now.Before(liveQuiz.QuizScheduleDate) {
+			return nil, utils.NewAppError(http.StatusBadRequest, "QUIZ_NOT_STARTED", "Submission window is not open yet.")
+		}
+		if !liveQuiz.QuizFinishDate.IsZero() && !now.Before(liveQuiz.QuizFinishDate) {
+			return nil, utils.NewAppError(http.StatusForbidden, "QUIZ_WINDOW_CLOSED", "Submission window has closed for this live quiz.")
+		}
+	}
+
 	answerPayload, err := s.quizService.GetQuizAnswerById(questionID)
 	question := map[string]interface{}{}
 	var correctAnswer string
 	var options []string
 	if err != nil {
-		liveQuiz, liveErr := s.quizService.GetLiveQuiz(questionID)
-		if liveErr != nil {
+		if liveErr != nil || liveQuiz == nil {
 			return nil, utils.NewAppError(http.StatusUnprocessableEntity, "ANSWER_LOOKUP_FAILED", "Unable to verify answer for this question.")
 		}
 		correctAnswer = liveQuiz.Answer
@@ -1004,11 +1018,6 @@ func (s *QuizSessionV2Service) GradeLiveAnswer(req models.SaveAnswerV2Request) (
 	isCorrect := gradeAnswer(selectedAnswer, correctAnswer, options)
 	correctDisplay := buildCorrectAnswerDisplay(correctAnswer, options)
 	earning := questionEarningValue(question, isCorrect)
-
-	now, err := lagosNow()
-	if err != nil {
-		return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to resolve timezone")
-	}
 
 	// if err := persistLiveQuizAnswer(req.UserID, questionID, selectedAnswer, now); err != nil {
 	// 	return nil, utils.NewAppError(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "failed to persist live quiz answer")
