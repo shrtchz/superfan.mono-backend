@@ -394,18 +394,20 @@ export class NotificationService {
     mode: string,
     jackpot: number,
     versusId: number = 0,
+    settingsSummary?: string,
   ) {
     const formattedMode = String(mode || '').toLowerCase().includes('schedule')
       ? 'Schedule H2H'
       : 'Live 1v1';
     const cleanHost = String(hostUsername || '').replace(/^@/, '').trim();
     const formattedJackpot = Number(jackpot).toLocaleString();
+    const settingsPart = settingsSummary ? ` (${settingsSummary})` : '';
 
     const title = 'New Versus Request!';
     const msg =
       formattedMode === 'Schedule H2H'
-        ? `New Versus request! @${cleanHost} challenged you to a Schedule H2H for a ₦${formattedJackpot} jackpot. Expires in 48hrs. Tap to respond.`
-        : `New Versus request! @${cleanHost} challenged you to a Live 1v1 for a ₦${formattedJackpot} jackpot. Tap to respond.`;
+        ? `New Versus request! @${cleanHost} challenged you to a Schedule H2H${settingsPart} for a ₦${formattedJackpot} jackpot. Expires in 48hrs. Tap to respond.`
+        : `New Versus request! @${cleanHost} challenged you to a Live 1v1${settingsPart} for a ₦${formattedJackpot} jackpot. Tap to respond.`;
 
     const idempotencyKey = `versus_${versusId}_request_received_${opponentId}`;
     return this.createVersusNotification(
