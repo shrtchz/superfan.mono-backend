@@ -1167,7 +1167,7 @@ export class VersusService {
   /**
    * Host starts match once opponent is ready and funded.
    */
-  async startRequest(hostUserId: number, requestId: number) {
+  async startRequest(hostUserId: number, requestId: number, authHeader?: string) {
     const now = new Date();
 
     const request = await this.prisma.versusRequest.findUnique({
@@ -1203,13 +1203,16 @@ export class VersusService {
       throw new BadRequestException('Cannot start: opponent has not funded or is not ready');
     }
 
-    const questionPack = await this.quizService.getVersusQuestionPack({
-      languagePreference: request.language,
-      subjectPreference: request.subject,
-      testLevel: request.level,
-      questionCount: (request.questionsCount && request.questionsCount !== 25) ? request.questionsCount : 5,
-      timePreference: request.durationMinutes,
-    });
+    const questionPack = await this.quizService.getVersusQuestionPack(
+      {
+        languagePreference: request.language,
+        subjectPreference: request.subject,
+        testLevel: request.level,
+        questionCount: (request.questionsCount && request.questionsCount !== 25) ? request.questionsCount : 5,
+        timePreference: request.durationMinutes,
+      },
+      authHeader,
+    );
     const matchRef = `MATCH_${Date.now()}_${randomBytes(4).toString('hex').toUpperCase()}`;
 
     if (typeof (this.prisma.versusRequest as any).updateMany === 'function') {

@@ -2760,6 +2760,7 @@ async getQuizWithPreferences(dto: GetQuizWithPreferencesDto, userId: number) {
     // Prefer client → Go /quick-start + POST /quiz/start-quick-session.
     const response = await firstValueFrom(
       this.httpService.get(`${this.baseUrl}/quick-start`, {
+        headers: this.getGoServiceAuthHeaders(),
         params: {
           languagePreference: actualLanguagePreference,
           subjectPreference: actualSubjectPreference,
@@ -2795,19 +2796,41 @@ async getVersusQuestionPack(
     questionCount: number;
     timePreference: number;
   },
+  authHeader?: string,
 ) {
-  const response = await firstValueFrom(
-    this.httpService.get(`${this.baseUrl}/quick-start`, {
-      params: {
-        languagePreference: preferences.languagePreference,
-        subjectPreference: preferences.subjectPreference,
-        testLevel: preferences.testLevel,
-        questionPreference: preferences.questionCount,
-        timePreference: preferences.timePreference,
-        isRandom: 'false',
-      },
-    }),
-  );
+  const headers: Record<string, string> = {
+    ...this.getGoServiceAuthHeaders(),
+    ...(authHeader ? { Authorization: authHeader } : {}),
+  };
+
+  let response: any;
+  try {
+    response = await firstValueFrom(
+      this.httpService.get(`${this.baseUrl}/quick-start`, {
+        headers,
+        params: {
+          languagePreference: preferences.languagePreference,
+          subjectPreference: preferences.subjectPreference,
+          testLevel: preferences.testLevel,
+          questionPreference: preferences.questionCount,
+          timePreference: preferences.timePreference,
+          isRandom: 'false',
+        },
+      }),
+    );
+  } catch (error: any) {
+    const status = error?.response?.status;
+    const detail =
+      error?.response?.data?.error?.message ||
+      error?.response?.data?.message ||
+      error?.message ||
+      'Failed to load Versus questions';
+    this.logger.error(`getVersusQuestionPack failed (status=${status ?? 'unknown'}): ${detail}`);
+    if (status === 404) {
+      throw new NotFoundException(detail);
+    }
+    throw new BadRequestException(detail);
+  }
 
   const pack = (response.data?.data || response.data || {}) as Record<
     string,
