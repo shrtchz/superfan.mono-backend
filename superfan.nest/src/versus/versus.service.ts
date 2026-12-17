@@ -1761,7 +1761,7 @@ export class VersusService {
   }
 
   /**
-   * Helper to format timestamps e.g. "10/2/26" or "—".
+   * Helper to format timestamps e.g. "9/12/26 10:50" or "—".
    */
   private formatLedgerDate(d: Date | string | null | undefined): string {
     if (!d) return '—';
@@ -1770,7 +1770,9 @@ export class VersusService {
     const day = date.getDate();
     const month = date.getMonth() + 1;
     const year = String(date.getFullYear()).slice(-2);
-    return `${day}/${month}/${year}`;
+    const hours = String(date.getHours()).padStart(2, '0');
+    const minutes = String(date.getMinutes()).padStart(2, '0');
+    return `${day}/${month}/${year} ${hours}:${minutes}`;
   }
 
   /**
@@ -1920,6 +1922,9 @@ export class VersusService {
             ? actualQuestions.length
             : (r.questionsCount && r.questionsCount !== 25 ? r.questionsCount : 5));
 
+      const startTimestamp = r.startedAt || (r.status !== 'PENDING' ? r.createdAt : null);
+      const endTimestamp = r.settledAt || null;
+
       return {
         id: String(r.id),
         hostId: r.hostId,
@@ -1944,8 +1949,10 @@ export class VersusService {
         subject: r.subject || 'General',
         testLevel: r.level || 'Basic',
         mode: formattedMode,
-        startDate: this.formatLedgerDate(r.startedAt || (r.status !== 'PENDING' ? r.createdAt : null)),
-        endDate: this.formatLedgerDate(r.settledAt),
+        startDate: this.formatLedgerDate(startTimestamp),
+        endDate: this.formatLedgerDate(endTimestamp),
+        startedAt: startTimestamp ? new Date(startTimestamp).toISOString() : null,
+        endedAt: endTimestamp ? new Date(endTimestamp).toISOString() : null,
         jackpotWonAmount,
         jackpotPaymentStatus,
         versusStatus,
