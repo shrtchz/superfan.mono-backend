@@ -626,9 +626,13 @@ async getOngoingLiveQuiz(@Req() req: any, @Param('id', ParseIntPipe) id: number)
   }
 
   @Get('/get-quiz-answer/:id')
-  async getQuizAnswer(@Param('id') id: string) {
+  async getQuizAnswer(@Req() req: any, @Param('id') id: string) {
     try {
-      return await this.quizService.getQuizAnswer(id);
+      const authHeader =
+        typeof req?.headers?.authorization === 'string'
+          ? req.headers.authorization
+          : undefined;
+      return await this.quizService.getQuizAnswer(id, authHeader);
     } catch (error) {
       throw failureResponse(error || 'Failed to get quiz answer');
     }
