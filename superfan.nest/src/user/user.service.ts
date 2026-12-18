@@ -1871,8 +1871,60 @@ async getCard(userId: number): Promise<any> {
 
 
   /** New: full-text / prefix search via Elasticsearch with database fallback */
-  async searchUsersByUsername(query: string, limit = 10, jackpotEligible = false) {
+  async searchUsersByUsername(
+    query: string,
+    limit = 10,
+    jackpotEligible = false,
+    excludeUserId?: number,
+  ) {
     if (jackpotEligible) {
+      const excludedIds = new Set<number>();
+      if (excludeUserId && Number.isFinite(excludeUserId) && excludeUserId > 0) {
+        excludedIds.add(excludeUserId);
+      }
+
+      // Exclude users who already participated in the currently active Jackpot campaign
+      try {
+        const setting = await prisma.platformSetting.findUnique({
+          where: { key: 'versus_jackpot_config' },
+        });
+        if (setting?.value) {
+          const parsed = JSON.parse(setting.value);
+          const campaignId = parsed?.campaignId ? String(parsed.campaignId) : null;
+          const campaignStart = parsed?.updatedAt ? new Date(parsed.updatedAt) : null;
+          const activeMatches = await prisma.versusRequest.findMany({
+            where: {
+              AND: [
+                campaignId
+                  ? {
+                      OR: [
+                        { jackpotCampaignId: campaignId },
+                        {
+                          jackpotCampaignId: null,
+                          isAppFunded: true,
+                          ...(campaignStart ? { createdAt: { gte: campaignStart } } : {}),
+                        },
+                      ],
+                    }
+                  : {
+                      hostShare: 0,
+                      opponentShare: 0,
+                      ...(campaignStart ? { createdAt: { gte: campaignStart } } : {}),
+                    },
+                { status: { in: ['PENDING', 'ACCEPTED', 'STARTED', 'COMPLETED'] } },
+              ],
+            },
+            select: { hostId: true, opponentId: true },
+          });
+          for (const m of activeMatches) {
+            if (m.hostId) excludedIds.add(m.hostId);
+            if (m.opponentId) excludedIds.add(m.opponentId);
+          }
+        }
+      } catch {
+        // Fallback: keep base eligibility filter even if config lookup fails
+      }
+
       return prisma.user.findMany({
         where: {
           username: { contains: query, mode: 'insensitive' },
@@ -1880,6 +1932,7 @@ async getCard(userId: number): Promise<any> {
           active: true,
           isBanned: false,
           dailyStreak: { gte: 7 },
+          ...(excludedIds.size > 0 ? { id: { notIn: Array.from(excludedIds) } } : {}),
         },
         select: {
           id: true,
