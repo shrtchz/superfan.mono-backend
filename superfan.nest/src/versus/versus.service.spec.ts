@@ -1314,7 +1314,6 @@ describe('VersusService', () => {
       prismaMock.versusRequest.count.mockResolvedValueOnce(22); // totalVersus
       prismaMock.versusRequest.count.mockResolvedValueOnce(5);  // totalScheduleH2H
       prismaMock.versusRequest.count.mockResolvedValueOnce(4);  // totalJackpot
-      prismaMock.versusRequest.count.mockResolvedValueOnce(14); // totalParticipated
       prismaMock.versusRequest.aggregate.mockResolvedValueOnce({ _sum: { jackpotWon: 8000 } }); // livePaidOut
       prismaMock.versusRequest.aggregate.mockResolvedValueOnce({ _sum: { jackpotWon: 3200 } }); // schedulePaidOut
       prismaMock.versusRequest.aggregate.mockResolvedValueOnce({ _sum: { jackpotWon: 1500 } }); // jackpotPaidOut
@@ -1323,7 +1322,6 @@ describe('VersusService', () => {
       expect(summary.totalVersus).toBe(22);
       expect(summary.totalScheduleH2H).toBe(5);
       expect(summary.totalJackpot).toBe(4);
-      expect(summary.totalParticipated).toBe(14);
       expect(summary.totalLive1v1).toBe(13);
       expect(summary.totalLive1v1 + summary.totalScheduleH2H + summary.totalJackpot).toBe(summary.totalVersus);
       expect(summary.livePaidOut).toBe(8000);

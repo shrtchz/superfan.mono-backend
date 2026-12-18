@@ -2756,25 +2756,6 @@ export class VersusService {
   }
 
   /**
-   * Matches where at least one player genuinely participated:
-   * COMPLETED and NOT a legacy 0:0 double-no-show draw.
-   */
-  private buildParticipatedWhere(): Prisma.VersusRequestWhereInput {
-    return {
-      status: 'COMPLETED',
-      NOT: {
-        AND: [
-          { outcome: 'DRAW' },
-          { hostScore: 0 },
-          { opponentScore: 0 },
-          { hostAccuracy: 0 },
-          { opponentAccuracy: 0 },
-        ],
-      },
-    };
-  }
-
-  /**
    * Global summary metrics for Admin Versus cards.
    * Mutually exclusive invariant: totalLive1v1 + totalScheduleH2H + totalJackpot === totalVersus.
    * Payout totals are scoped strictly per mode so player-funded Live/Schedule payouts
@@ -2792,7 +2773,6 @@ export class VersusService {
       totalVersus,
       totalScheduleH2H,
       totalJackpot,
-      totalParticipated,
       livePaidAgg,
       schedulePaidAgg,
       jackpotPaidAgg,
@@ -2800,7 +2780,6 @@ export class VersusService {
       this.prisma.versusRequest.count(),
       this.prisma.versusRequest.count({ where: scheduleWhere }),
       this.prisma.versusRequest.count({ where: jackpotWhere }),
-      this.prisma.versusRequest.count({ where: this.buildParticipatedWhere() }),
       this.prisma.versusRequest.aggregate({
         _sum: { jackpotWon: true },
         where: { AND: [liveWhere, paidWinnerWhere] },
@@ -2827,7 +2806,6 @@ export class VersusService {
       totalLive1v1,
       totalScheduleH2H,
       totalJackpot,
-      totalParticipated: Number(totalParticipated || 0),
       livePaidOut,
       schedulePaidOut,
       jackpotPaidOut,
@@ -2838,29 +2816,27 @@ export class VersusService {
 
   /**
    * Paginated Versus Ledger for Admin Quiz page.
-   * Stable newest-first ordering (createdAt desc) with server-side mode, player, and participation filtering.
+   * Stable newest-first ordering (createdAt desc) with server-side mode and player filtering.
    */
   async getAdminVersusLedger(
     page = 1,
     limit = 10,
     filter?: string,
     playerId?: number,
-    participatedOnly = false,
   ) {
     const validPage = Math.max(1, Number(page) || 1);
     const validLimit = Math.min(100, Math.max(1, Number(limit) || 10));
     const skip = (validPage - 1) * validLimit;
     const { selectedWhere } = this.buildAdminModeWhere(filter);
     const hasPlayerFilter = typeof playerId === 'number' && Number.isFinite(playerId) && playerId > 0;
-    const andClauses: Prisma.VersusRequestWhereInput[] = [selectedWhere];
-    if (hasPlayerFilter) {
-      andClauses.push({ OR: [{ hostId: playerId }, { opponentId: playerId }] });
-    }
-    if (participatedOnly) {
-      andClauses.push(this.buildParticipatedWhere());
-    }
-    const ledgerWhere: Prisma.VersusRequestWhereInput =
-      andClauses.length > 1 ? { AND: andClauses } : selectedWhere;
+    const ledgerWhere: Prisma.VersusRequestWhereInput = hasPlayerFilter
+      ? {
+          AND: [
+            selectedWhere,
+            { OR: [{ hostId: playerId }, { opponentId: playerId }] },
+          ],
+        }
+      : selectedWhere;
 
     const [total, records, summary] = await Promise.all([
       this.prisma.versusRequest.count({ where: ledgerWhere }),

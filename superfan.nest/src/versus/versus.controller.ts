@@ -105,19 +105,14 @@ export class VersusController {
     @Query('limit') limit?: string,
     @Query('filter') filter?: string,
     @Query('playerId') playerId?: string,
-    @Query('participatedOnly') participatedOnly?: string,
   ) {
     this.ensureAdmin(req);
     const parsedPlayerId = playerId ? Number(playerId) : undefined;
-    const onlyParticipated =
-      String(participatedOnly || '').toLowerCase() === 'true' ||
-      participatedOnly === '1';
     return this.versusService.getAdminVersusLedger(
       Number(page) || 1,
       Number(limit) || 10,
       filter,
       parsedPlayerId && Number.isFinite(parsedPlayerId) ? parsedPlayerId : undefined,
-      onlyParticipated,
     );
   }
 
