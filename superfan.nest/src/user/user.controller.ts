@@ -405,8 +405,12 @@ export class UserController {
   async search(
     @Query('q') query: string,
     @Query('limit', ParseIntPipe) limit: number,
+    @Query('jackpotEligible') jackpotEligible?: string,
   ) {
-    return this.userService.searchUsersByUsername(query, limit);
+    const onlyJackpotEligible =
+      String(jackpotEligible || '').toLowerCase() === 'true' ||
+      jackpotEligible === '1';
+    return this.userService.searchUsersByUsername(query, limit, onlyJackpotEligible);
   }
 
     @Get('/user-streak/:userId')

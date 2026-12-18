@@ -258,6 +258,7 @@ export class VersusService {
       create: { key: 'versus_jackpot_config', value: JSON.stringify(updatedConfig) },
     });
 
+    const alertCap = Number(config.participantsTarget);
     const eligibleUsers = await this.prisma.user.findMany({
       where: {
         roleName: 'client',
@@ -266,6 +267,8 @@ export class VersusService {
         dailyStreak: { gte: VersusService.JACKPOT_MIN_STREAK },
       },
       select: { id: true },
+      orderBy: [{ dailyStreak: 'desc' }, { id: 'asc' }],
+      ...(Number.isFinite(alertCap) && alertCap > 0 ? { take: Math.floor(alertCap) } : {}),
     });
 
     const formattedUnitPay = Number(config.unitPayPerMatch || 0).toLocaleString();
@@ -323,28 +326,77 @@ export class VersusService {
   }
 
   /**
-   * Same criteria as getJackpotEligibleCount, enforced for the host creating
-   * a jackpot versus so the client-side badge is not the only gate.
+   * Same criteria as getJackpotEligibleCount, enforced for both host and opponent
+   * creating a jackpot versus so the client-side badge is not the only gate.
    */
-  assertJackpotEligibility(host: {
-    roleName?: string | null;
-    active?: boolean | null;
-    isBanned?: boolean | null;
-    dailyStreak?: number | null;
-  }) {
-    const role = String(host?.roleName || '').toLowerCase();
-    const streak = Number(host?.dailyStreak || 0);
+  assertJackpotEligibility(
+    user: {
+      username?: string | null;
+      roleName?: string | null;
+      active?: boolean | null;
+      isBanned?: boolean | null;
+      dailyStreak?: number | null;
+    },
+    role: 'host' | 'opponent' = 'host',
+  ) {
+    const accountRole = String(user?.roleName || '').toLowerCase();
+    const streak = Number(user?.dailyStreak || 0);
 
     if (
-      role !== 'client' ||
-      host?.active === false ||
-      Boolean(host?.isBanned) ||
+      accountRole !== 'client' ||
+      user?.active === false ||
+      Boolean(user?.isBanned) ||
       streak < VersusService.JACKPOT_MIN_STREAK
     ) {
+      if (role === 'opponent') {
+        const handle = user?.username ? `@${user.username}` : 'This opponent';
+        throw new ForbiddenException(
+          `${handle} is not eligible for the Versus Jackpot (requires an active client account with a ${VersusService.JACKPOT_MIN_STREAK}-day streak).`,
+        );
+      }
       throw new ForbiddenException(
         `The Versus Jackpot is only available to active client accounts with a ${VersusService.JACKPOT_MIN_STREAK}-day streak.`,
       );
     }
+  }
+
+  /**
+   * Authoritative check for whether a VersusRequest is an Admin-configured, App-funded Jackpot.
+   * Supports both the explicit `isAppFunded` / `JACKPOT_1V1` columns and legacy zero-stake rows.
+   */
+  public isAppFundedMatch(record: {
+    isAppFunded?: boolean | null;
+    mode?: string | null;
+    hostShare?: number | null;
+    opponentShare?: number | null;
+  }): boolean {
+    if (record?.isAppFunded === true) return true;
+    const mode = String(record?.mode || '').trim().toUpperCase();
+    if (mode.includes('JACKPOT')) return true;
+    return Number(record?.hostShare) === 0 && Number(record?.opponentShare) === 0;
+  }
+
+  /**
+   * True when the match uses real-time 60-second invite mechanics (Live 1v1 or Jackpot 1v1).
+   */
+  public isLiveMechanicsMode(mode?: string | null): boolean {
+    const upper = String(mode || '').trim().toUpperCase();
+    return upper === 'LIVE_1V1' || upper === 'JACKPOT_1V1' || upper.includes('LIVE') || upper.includes('JACKPOT');
+  }
+
+  /**
+   * Human-readable mode label for notifications, ledger, and transaction descriptions.
+   */
+  public formatModeLabel(record: {
+    mode?: string | null;
+    isAppFunded?: boolean | null;
+    hostShare?: number | null;
+    opponentShare?: number | null;
+  }): 'Jackpot 1v1' | 'Schedule H2H' | 'Live 1v1' {
+    if (this.isAppFundedMatch(record)) return 'Jackpot 1v1';
+    const upper = String(record?.mode || '').trim().toUpperCase();
+    if (upper.includes('SCHEDULE') || upper.includes('H2H')) return 'Schedule H2H';
+    return 'Live 1v1';
   }
 
   /**
@@ -398,14 +450,15 @@ export class VersusService {
   }
 
   /**
-   * Helper to normalize mode to 'LIVE_1V1' or 'SCHEDULE_H2H'
+   * Helper to normalize mode to 'LIVE_1V1', 'SCHEDULE_H2H', or 'JACKPOT_1V1'
    */
-  public normalizeMode(mode: string): 'LIVE_1V1' | 'SCHEDULE_H2H' {
+  public normalizeMode(mode: string): 'LIVE_1V1' | 'SCHEDULE_H2H' | 'JACKPOT_1V1' {
     const lower = (mode || '').toLowerCase();
+    if (lower.includes('jackpot')) return 'JACKPOT_1V1';
     if (lower.includes('live') || lower.includes('1v1')) return 'LIVE_1V1';
     if (lower.includes('schedule') || lower.includes('h2h')) return 'SCHEDULE_H2H';
     throw new BadRequestException(
-      `Invalid versus mode: '${mode}'. Must be Live 1v1 or Schedule H2H.`,
+      `Invalid versus mode: '${mode}'. Must be Live 1v1, Schedule H2H, or Jackpot 1v1.`,
     );
   }
 
@@ -477,14 +530,21 @@ export class VersusService {
       throw new BadRequestException(`User @${cleanOpponent} is currently unable to accept challenges`);
     }
 
-    const isJackpot = Boolean(dto.isJackpot || (dto.hostShare === 0 && dto.opponentShare === 0));
+    const isJackpot = Boolean(
+      dto.isJackpot ||
+        String(dto.mode || '').toUpperCase().includes('JACKPOT') ||
+        (dto.hostShare === 0 && dto.opponentShare === 0),
+    );
     let jackpot = Number(dto.jackpot);
     let hostShare = Number(dto.hostShare);
     let opponentShare = Number(dto.opponentShare);
+    let jackpotCampaignId: string | null = null;
+    let jackpotMaxBudget = 0;
+    let jackpotCampaignStart: Date | null = null;
 
     if (isJackpot) {
-      this.assertJackpotEligibility(host);
-      this.assertJackpotEligibility(opponent);
+      this.assertJackpotEligibility(host, 'host');
+      this.assertJackpotEligibility(opponent, 'opponent');
 
       const activeJackpot = await this.getActiveJackpot();
       if (activeJackpot?.isActive === false) {
@@ -499,27 +559,11 @@ export class VersusService {
       jackpot = Math.round(configuredUnitPay * 100) / 100;
       hostShare = 0;
       opponentShare = 0;
-
-      // Enforce Jackpot campaign disbursement budget cap
-      const maxBudget = Number(activeJackpot?.amountToDisburse || 0);
-      if (maxBudget > 0 && typeof (this.prisma.versusRequest as any).aggregate === 'function') {
-        const campaignStart = activeJackpot?.updatedAt
-          ? new Date(activeJackpot.updatedAt)
-          : new Date(Date.now() - 24 * 60 * 60 * 1000);
-        const committed = await this.prisma.versusRequest.aggregate({
-          _sum: { jackpot: true },
-          where: {
-            hostShare: 0,
-            opponentShare: 0,
-            status: { in: ['PENDING', 'ACCEPTED', 'STARTED', 'COMPLETED'] },
-            createdAt: { gte: campaignStart },
-          },
-        });
-        const totalCommitted = Number(committed?._sum?.jackpot || 0);
-        if (totalCommitted + jackpot > maxBudget) {
-          throw new ForbiddenException('The Versus Jackpot pool has been exhausted');
-        }
-      }
+      jackpotCampaignId = activeJackpot?.campaignId ? String(activeJackpot.campaignId) : null;
+      jackpotMaxBudget = Number(activeJackpot?.amountToDisburse || 0);
+      jackpotCampaignStart = activeJackpot?.updatedAt
+        ? new Date(activeJackpot.updatedAt)
+        : new Date(Date.now() - 24 * 60 * 60 * 1000);
     } else {
       if (isNaN(jackpot) || jackpot <= 0) {
         throw new BadRequestException('Jackpot must be a positive number');
@@ -545,7 +589,7 @@ export class VersusService {
     const accountType = isJackpot
       ? 'savings'
       : this.normalizeAccountType(dto.fundingAccount || 'savings');
-    const mode = isJackpot ? 'LIVE_1V1' : this.normalizeMode(dto.mode);
+    const mode = isJackpot ? 'JACKPOT_1V1' : this.normalizeMode(dto.mode);
 
     // Snapshot & lock the HOST's Test Quiz Settings onto the match (Live 1v1, Schedule H2H, Jackpot).
     // Later changes to the host's settings only affect future matches; guest settings are ignored.
@@ -586,13 +630,91 @@ export class VersusService {
 
     const now = new Date();
     const expiresAt =
-      mode === 'LIVE_1V1'
+      this.isLiveMechanicsMode(mode)
         ? new Date(now.getTime() + 60 * 1000)
         : new Date(now.getTime() + 48 * 60 * 60 * 1000);
 
     const escrowTxRef = `VERSUS_ESCROW_${Date.now()}_${randomBytes(4).toString('hex').toUpperCase()}`;
 
     const createdRequest = await this.prisma.$transaction(async (tx) => {
+      if (isJackpot) {
+        const campaignScopeWhere: Prisma.VersusRequestWhereInput = jackpotCampaignId
+          ? {
+              OR: [
+                { jackpotCampaignId },
+                {
+                  jackpotCampaignId: null,
+                  isAppFunded: true,
+                  ...(jackpotCampaignStart ? { createdAt: { gte: jackpotCampaignStart } } : {}),
+                },
+              ],
+            }
+          : {
+              hostShare: 0,
+              opponentShare: 0,
+              ...(jackpotCampaignStart ? { createdAt: { gte: jackpotCampaignStart } } : {}),
+            };
+
+        const activeCampaignStatuses = ['PENDING', 'ACCEPTED', 'STARTED', 'COMPLETED'];
+
+        // 1. Per-user campaign participation cap (prevents win-trading / infinite farming)
+        if (typeof (tx.versusRequest as any).findFirst === 'function') {
+          const existingParticipantMatch = await tx.versusRequest.findFirst({
+            where: {
+              AND: [
+                campaignScopeWhere,
+                { status: { in: activeCampaignStatuses } },
+                {
+                  OR: [
+                    { hostId: { in: [hostUserId, opponent.id] } },
+                    { opponentId: { in: [hostUserId, opponent.id] } },
+                  ],
+                },
+              ],
+            },
+            select: { id: true, hostId: true, opponentId: true },
+          });
+
+          if (existingParticipantMatch) {
+            const hostAlreadyPlayed =
+              existingParticipantMatch.hostId === hostUserId ||
+              existingParticipantMatch.opponentId === hostUserId;
+            if (hostAlreadyPlayed) {
+              throw new ForbiddenException(
+                'You have already participated in the current Versus Jackpot event.',
+              );
+            }
+            throw new ForbiddenException(
+              `@${opponent.username} has already participated in the current Versus Jackpot event.`,
+            );
+          }
+        }
+
+        // 2. Transactional Jackpot disbursement budget cap check
+        const aggregateTarget =
+          typeof (tx.versusRequest as any).aggregate === 'function'
+            ? tx.versusRequest
+            : typeof (this.prisma.versusRequest as any).aggregate === 'function'
+              ? this.prisma.versusRequest
+              : null;
+
+        if (jackpotMaxBudget > 0 && aggregateTarget) {
+          const committed = await aggregateTarget.aggregate({
+            _sum: { jackpot: true },
+            where: {
+              AND: [
+                campaignScopeWhere,
+                { status: { in: activeCampaignStatuses } },
+              ],
+            },
+          });
+          const totalCommitted = Number(committed?._sum?.jackpot || 0);
+          if (totalCommitted + jackpot > jackpotMaxBudget) {
+            throw new ForbiddenException('The Versus Jackpot pool has been exhausted');
+          }
+        }
+      }
+
       let wallet = await tx.wallet.findUnique({
         where: { userId: hostUserId },
       });
@@ -696,6 +818,8 @@ export class VersusService {
           hostId: hostUserId,
           opponentId: opponent.id,
           mode,
+          isAppFunded: isJackpot,
+          jackpotCampaignId,
           jackpot,
           hostShare,
           opponentShare,
@@ -709,7 +833,7 @@ export class VersusService {
           opponentReady: false,
           opponentFunded: isJackpot ? true : false,
           status: 'PENDING',
-          escrowStatus: 'HELD',
+          escrowStatus: isJackpot ? 'APP_FUNDED' : 'HELD',
           escrowTxRef,
           expiresAt,
         },
@@ -767,9 +891,13 @@ export class VersusService {
         return { refunded: false, request };
       }
 
-      if (request.escrowStatus !== 'HELD') {
+      if (request.escrowStatus !== 'HELD' && request.escrowStatus !== 'APP_FUNDED') {
         return { refunded: false, request };
       }
+
+      const isAppFunded = this.isAppFundedMatch(request);
+      const nextEscrowStatus = isAppFunded ? 'RELEASED' : 'REFUNDED';
+      const nextRefundTxRef = isAppFunded ? null : refundRef;
 
       // Atomic conditional claim prevents concurrent double-refunds under READ COMMITTED
       if (typeof (tx.versusRequest as any).updateMany === 'function') {
@@ -777,12 +905,12 @@ export class VersusService {
           where: {
             id: requestId,
             status: { in: ['PENDING', 'ACCEPTED'] },
-            escrowStatus: 'HELD',
+            escrowStatus: { in: ['HELD', 'APP_FUNDED'] },
           },
           data: {
             status: newStatus,
-            escrowStatus: 'REFUNDED',
-            refundTxRef: refundRef,
+            escrowStatus: nextEscrowStatus,
+            ...(nextRefundTxRef ? { refundTxRef: nextRefundTxRef } : {}),
           },
         });
         if (claimed.count === 0) {
@@ -794,8 +922,8 @@ export class VersusService {
         where: { id: requestId },
         data: {
           status: newStatus,
-          escrowStatus: 'REFUNDED',
-          refundTxRef: refundRef,
+          escrowStatus: nextEscrowStatus,
+          ...(nextRefundTxRef ? { refundTxRef: nextRefundTxRef } : {}),
         },
         include: {
           host: { select: { id: true, username: true, profilePicture: true, firstName: true, lastName: true } },
@@ -1141,6 +1269,14 @@ export class VersusService {
       return request;
     }
 
+    if (this.isAppFundedMatch(request)) {
+      const activeJackpot = await this.getActiveJackpot(now);
+      if (activeJackpot?.isActive === false) {
+        await this.refundEscrow(requestId, 'EXPIRED');
+        throw new ForbiddenException('The Versus Jackpot is no longer active');
+      }
+    }
+
     if (!request.opponentFunded) {
       if (dto?.fundingAccount) {
         await this.fundOpponentShare(opponentUserId, requestId, { fundingAccount: dto.fundingAccount });
@@ -1149,9 +1285,9 @@ export class VersusService {
       }
     }
 
-    // Extend Live 1v1 expiry by a full 60s upon accept so the host has time to click Start
+    // Extend Live 1v1 / Jackpot 1v1 expiry by a full 60s upon accept so the host has time to click Start
     const refreshedExpiresAt =
-      request.mode === 'LIVE_1V1'
+      this.isLiveMechanicsMode(request.mode)
         ? new Date(Date.now() + 60 * 1000)
         : request.expiresAt;
 
@@ -1237,6 +1373,14 @@ export class VersusService {
       throw new BadRequestException('Cannot start: opponent has not funded or is not ready');
     }
 
+    if (this.isAppFundedMatch(request)) {
+      const activeJackpot = await this.getActiveJackpot(now);
+      if (activeJackpot?.isActive === false) {
+        await this.refundEscrow(requestId, 'EXPIRED');
+        throw new ForbiddenException('The Versus Jackpot is no longer active');
+      }
+    }
+
     const questionPack = await this.quizService.getVersusQuestionPack(
       {
         languagePreference: request.language,
@@ -1292,10 +1436,11 @@ export class VersusService {
     });
 
     try {
+      const modeLabel = this.formatModeLabel(updated);
       await this.notificationService.createVersusNotification(
         request.opponentId,
         'Versus Match Started!',
-        `@${updated.host?.username || 'Your opponent'} started your ${updated.mode === 'LIVE_1V1' ? 'Live 1v1' : 'Schedule H2H'} match! Tap to play now.`,
+        `@${updated.host?.username || 'Your opponent'} started your ${modeLabel} match! Tap to play now.`,
         'versus_match_started',
         `versus_started_${updated.id}_${request.opponentId}`,
       );
@@ -1537,6 +1682,11 @@ export class VersusService {
 
       const { outcome } = determineVersusWinner(hostMetrics, oppMetrics);
       const now = new Date();
+      const isAppFunded = this.isAppFundedMatch(match);
+      const payoutModeLabel = this.formatModeLabel(match);
+      const payoutTransactionType = isAppFunded ? 'VERSUS_JACKPOT_PAYOUT' : 'VERSUS_ESCROW_PAYOUT';
+      const payoutPaymentMethod = isAppFunded ? 'versus_jackpot' : 'versus_escrow';
+      const drawPayoutStatus = isAppFunded ? 'NONE' : 'REFUNDED';
 
       // Atomic conditional claim prevents concurrent double-payout when both players finish together
       if (typeof (tx.versusRequest as any).updateMany === 'function') {
@@ -1546,8 +1696,8 @@ export class VersusService {
             payoutStatus: 'UNPAID',
           },
           data: {
-            payoutStatus: outcome === 'DRAW' ? 'REFUNDED' : 'PAID',
-            payoutTxRef,
+            payoutStatus: outcome === 'DRAW' ? drawPayoutStatus : 'PAID',
+            payoutTxRef: outcome === 'DRAW' && isAppFunded ? null : payoutTxRef,
           },
         });
         if (claimed.count === 0) {
@@ -1587,12 +1737,12 @@ export class VersusService {
             type: 'credit',
             currency: 'NGN',
             status: 'SUCCESS',
-            payment_method: 'versus_jackpot',
+            payment_method: payoutPaymentMethod,
             account_type: 'savings',
-            transactionType: 'VERSUS_JACKPOT_PAYOUT',
+            transactionType: payoutTransactionType,
             trx_ref: payoutTxRef,
             reference: payoutTxRef,
-            description: `Versus ${match.mode === 'LIVE_1V1' ? 'Live 1v1' : 'H2H'} jackpot win`,
+            description: `Versus ${payoutModeLabel} win`,
           },
         });
 
@@ -1646,12 +1796,12 @@ export class VersusService {
             type: 'credit',
             currency: 'NGN',
             status: 'SUCCESS',
-            payment_method: 'versus_jackpot',
+            payment_method: payoutPaymentMethod,
             account_type: 'savings',
-            transactionType: 'VERSUS_JACKPOT_PAYOUT',
+            transactionType: payoutTransactionType,
             trx_ref: payoutTxRef,
             reference: payoutTxRef,
-            description: `Versus ${match.mode === 'LIVE_1V1' ? 'Live 1v1' : 'H2H'} jackpot win`,
+            description: `Versus ${payoutModeLabel} win`,
           },
         });
 
@@ -1762,8 +1912,8 @@ export class VersusService {
             outcome: 'DRAW',
             winnerId: null,
             jackpotWon: 0,
-            payoutStatus: 'REFUNDED',
-            payoutTxRef: `${hostRefundRef},${oppRefundRef}`,
+            payoutStatus: drawPayoutStatus,
+            payoutTxRef: isAppFunded ? null : `${hostRefundRef},${oppRefundRef}`,
             hostOutcome: 'DRAW',
             opponentOutcome: 'DRAW',
             settledAt: now,
@@ -2352,46 +2502,104 @@ export class VersusService {
     return `${day}/${month}/${year} ${hours}:${minutes}`;
   }
 
+  private buildAdminModeWhere(filter?: string): {
+    jackpotWhere: Prisma.VersusRequestWhereInput;
+    scheduleWhere: Prisma.VersusRequestWhereInput;
+    liveWhere: Prisma.VersusRequestWhereInput;
+    selectedWhere: Prisma.VersusRequestWhereInput;
+  } {
+    const scheduleModes = ['SCHEDULE_H2H', 'Schedule H2H', 'schedule', 'Schedule', 'H2H'];
+    const jackpotModes = ['JACKPOT_1V1', 'Jackpot 1v1', 'JACKPOT', 'jackpot'];
+
+    const jackpotWhere: Prisma.VersusRequestWhereInput = {
+      OR: [
+        { isAppFunded: true },
+        { mode: { in: jackpotModes } },
+        { hostShare: 0, opponentShare: 0 },
+      ],
+    };
+
+    const scheduleWhere: Prisma.VersusRequestWhereInput = {
+      AND: [
+        { NOT: jackpotWhere },
+        { mode: { in: scheduleModes } },
+      ],
+    };
+
+    const liveWhere: Prisma.VersusRequestWhereInput = {
+      AND: [
+        { NOT: jackpotWhere },
+        { mode: { notIn: scheduleModes } },
+      ],
+    };
+
+    const normalizedFilter = String(filter || 'all').trim().toLowerCase();
+    let selectedWhere: Prisma.VersusRequestWhereInput = {};
+    if (normalizedFilter === 'jackpot') {
+      selectedWhere = jackpotWhere;
+    } else if (normalizedFilter === 'schedule') {
+      selectedWhere = scheduleWhere;
+    } else if (normalizedFilter === 'live') {
+      selectedWhere = liveWhere;
+    }
+
+    return { jackpotWhere, scheduleWhere, liveWhere, selectedWhere };
+  }
+
   /**
    * Global summary metrics for Admin Versus cards.
-   * Invariant: totalLive1v1 + totalScheduleH2H === totalVersus.
-   * totalJackpotsWon sums confirmed paid jackpots only.
+   * Mutually exclusive invariant: totalLive1v1 + totalScheduleH2H + totalJackpot === totalVersus.
+   * Payout totals are scoped strictly per mode so player-funded Live/Schedule payouts
+   * are never conflated with app-funded Jackpot payouts.
    */
   async getAdminVersusSummary() {
-    const [totalVersus, scheduleMatches, paidJackpotTransactions, completedMatchesAggregate] = await Promise.all([
+    const { jackpotWhere, scheduleWhere, liveWhere } = this.buildAdminModeWhere();
+    const paidWinnerWhere: Prisma.VersusRequestWhereInput = {
+      status: 'COMPLETED',
+      payoutStatus: 'PAID',
+      outcome: { in: ['HOST_WON', 'OPPONENT_WON'] },
+    };
+
+    const [
+      totalVersus,
+      totalScheduleH2H,
+      totalJackpot,
+      livePaidAgg,
+      schedulePaidAgg,
+      jackpotPaidAgg,
+    ] = await Promise.all([
       this.prisma.versusRequest.count(),
-      this.prisma.versusRequest.count({
-        where: {
-          mode: { in: ['SCHEDULE_H2H', 'Schedule H2H', 'schedule', 'Schedule', 'H2H'] },
-        },
-      }),
-      this.prisma.walletTransaction.aggregate({
-        _sum: { amount: true },
-        where: {
-          transactionType: 'VERSUS_JACKPOT_PAYOUT',
-          status: { in: ['SUCCESS', 'success', 'COMPLETED', 'completed'] },
-        },
+      this.prisma.versusRequest.count({ where: scheduleWhere }),
+      this.prisma.versusRequest.count({ where: jackpotWhere }),
+      this.prisma.versusRequest.aggregate({
+        _sum: { jackpotWon: true },
+        where: { AND: [liveWhere, paidWinnerWhere] },
       }),
       this.prisma.versusRequest.aggregate({
         _sum: { jackpotWon: true },
-        where: {
-          status: 'COMPLETED',
-          outcome: { in: ['HOST_WON', 'OPPONENT_WON'] },
-        },
+        where: { AND: [scheduleWhere, paidWinnerWhere] },
+      }),
+      this.prisma.versusRequest.aggregate({
+        _sum: { jackpotWon: true },
+        where: { AND: [jackpotWhere, paidWinnerWhere] },
       }),
     ]);
 
-    const totalScheduleH2H = scheduleMatches;
-    const totalLive1v1 = Math.max(0, totalVersus - totalScheduleH2H);
-    const txTotal = Number(paidJackpotTransactions._sum.amount || 0);
-    const reqTotal = Number(completedMatchesAggregate._sum.jackpotWon || 0);
-    const totalJackpotsWon = Math.max(txTotal, reqTotal);
-    const formattedTotalJackpotsWon = `NGN ${totalJackpotsWon.toLocaleString()}`;
+    const totalLive1v1 = Math.max(0, totalVersus - totalScheduleH2H - totalJackpot);
+    const livePaidOut = Number(livePaidAgg?._sum?.jackpotWon || 0);
+    const schedulePaidOut = Number(schedulePaidAgg?._sum?.jackpotWon || 0);
+    const jackpotPaidOut = Number(jackpotPaidAgg?._sum?.jackpotWon || 0);
+    const totalJackpotsWon = jackpotPaidOut;
+    const formattedTotalJackpotsWon = `NGN ${jackpotPaidOut.toLocaleString()}`;
 
     return {
       totalVersus,
       totalLive1v1,
       totalScheduleH2H,
+      totalJackpot,
+      livePaidOut,
+      schedulePaidOut,
+      jackpotPaidOut,
       totalJackpotsWon,
       formattedTotalJackpotsWon,
     };
@@ -2399,16 +2607,18 @@ export class VersusService {
 
   /**
    * Paginated Versus Ledger for Admin Quiz page.
-   * Stable newest-first ordering (createdAt desc).
+   * Stable newest-first ordering (createdAt desc) with server-side mode filtering.
    */
-  async getAdminVersusLedger(page = 1, limit = 10) {
+  async getAdminVersusLedger(page = 1, limit = 10, filter?: string) {
     const validPage = Math.max(1, Number(page) || 1);
     const validLimit = Math.min(100, Math.max(1, Number(limit) || 10));
     const skip = (validPage - 1) * validLimit;
+    const { selectedWhere } = this.buildAdminModeWhere(filter);
 
     const [total, records, summary] = await Promise.all([
-      this.prisma.versusRequest.count(),
+      this.prisma.versusRequest.count({ where: selectedWhere }),
       this.prisma.versusRequest.findMany({
+        where: selectedWhere,
         skip,
         take: validLimit,
         orderBy: { createdAt: 'desc' },
@@ -2424,6 +2634,7 @@ export class VersusService {
       const isCompleted = r.status === 'COMPLETED';
       const isCancelled = ['CANCELLED', 'DECLINED', 'EXPIRED'].includes(r.status);
       const isDraw = r.outcome === 'DRAW';
+      const isAppFunded = this.isAppFundedMatch(r);
 
       // Badges: W/L/D only for finalized outcomes
       let hostOutcome: 'W' | 'L' | 'D' | null = null;
@@ -2448,23 +2659,23 @@ export class VersusService {
         ? 'Cancelled'
         : 'Pending';
 
-      // Payout Display: Paid, Unpaid, Refunded
+      // Payout Display: trust persisted settlement state; never mask UNPAID as Paid
+      // and never label zero-stake app-funded draws/cancellations as Refunded.
       let jackpotPaymentStatus: 'Paid' | 'Unpaid' | 'Refunded' = 'Unpaid';
-      if (r.payoutStatus === 'PAID' || (isCompleted && !isDraw)) {
+      if (r.payoutStatus === 'PAID') {
         jackpotPaymentStatus = 'Paid';
-      } else if (r.payoutStatus === 'REFUNDED' || isDraw || isCancelled) {
+      } else if (!isAppFunded && (r.payoutStatus === 'REFUNDED' || isDraw || isCancelled)) {
         jackpotPaymentStatus = 'Refunded';
       }
 
-      // Jackpot Won Amount: draws or cancelled show NGN 0, active or completed show total jackpot at stake/won
-      const jackpotAmount = (isDraw || isCancelled)
-        ? 0
-        : Number(r.jackpotWon || r.jackpot || 0);
+      // Amount Won: only completed non-draw matches have won a payout
+      const jackpotAmount = (isCompleted && !isDraw)
+        ? Number(r.jackpotWon || 0)
+        : 0;
       const jackpotWonAmount = `NGN ${jackpotAmount.toLocaleString()}`;
 
-      // Mode: format as Live 1v1 or H2H
-      const isSchedule = ['SCHEDULE_H2H', 'Schedule H2H', 'schedule', 'Schedule', 'H2H'].includes(r.mode);
-      const formattedMode = isSchedule ? 'H2H' : 'Live 1v1';
+      // Mode: distinct first-class labels ('Jackpot 1v1', 'Schedule H2H', 'Live 1v1')
+      const formattedMode = this.formatModeLabel(r);
 
       // Format time spent e.g. 192s -> "3m12s"
       const formatTimeSpent = (secs: number | null | undefined) => {
@@ -2529,6 +2740,10 @@ export class VersusService {
         subject: r.subject || 'General',
         testLevel: r.level || 'Basic',
         mode: formattedMode,
+        isAppFunded,
+        jackpotCampaignId: (r as any).jackpotCampaignId ?? null,
+        hostShare: Number(r.hostShare || 0),
+        opponentShare: Number(r.opponentShare || 0),
         startDate: this.formatLedgerDate(startTimestamp),
         endDate: this.formatLedgerDate(endTimestamp),
         startedAt: startTimestamp ? new Date(startTimestamp).toISOString() : null,

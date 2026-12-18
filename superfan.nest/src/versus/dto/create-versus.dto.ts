@@ -41,7 +41,7 @@ export class CreateVersusDto {
 
   @IsString()
   @IsNotEmpty()
-  @IsIn(['Live 1v1', 'Schedule H2H', 'LIVE_1V1', 'SCHEDULE_H2H'])
+  @IsIn(['Live 1v1', 'Schedule H2H', 'Jackpot 1v1', 'LIVE_1V1', 'SCHEDULE_H2H', 'JACKPOT_1V1'])
   mode: string;
 
   @IsNumber()

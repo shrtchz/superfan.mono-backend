@@ -2818,7 +2818,7 @@ async getVersusQuestionPack(
           testLevel: preferences.testLevel,
           questionPreference: preferences.questionCount,
           timePreference: preferences.timePreference,
-          isRandom: 'false',
+          isRandom: 'true',
         },
       }),
     );
@@ -2857,12 +2857,10 @@ async getVersusQuestionPack(
           'The quiz API returned an invalid question for this Versus match',
         );
       }
-      const {
-        answer: _answer,
-        correctAnswer: _correctAnswer,
-        ...publicQuestion
-      } = rawQuestion as Record<string, unknown>;
-      return publicQuestion;
+      // Keep answer & correctAnswer in the server-stored question pack so submitResult
+      // can grade authoritatively on the server and admin review can display correct answers.
+      // getMatchQuestions strips answer & correctAnswer before sending questions to players.
+      return { ...(rawQuestion as Record<string, unknown>) };
     });
 
   return {
