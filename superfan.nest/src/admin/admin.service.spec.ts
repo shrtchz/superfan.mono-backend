@@ -82,6 +82,8 @@ describe('AdminService - inviteAdmin & access levels', () => {
     };
     taskService = {
       subadminRegistered: jest.fn().mockResolvedValue(true),
+      logActivity: jest.fn().mockResolvedValue({ id: 1 }),
+      recordAdminAccountClosed: jest.fn().mockResolvedValue({ id: 1 }),
     };
     pointsConversionUtil = {
       getConversionRateDetails: jest.fn(),
@@ -533,6 +535,65 @@ describe('AdminService - inviteAdmin & access levels', () => {
       await expect(service.acceptExistingUserInvite('tok_expired')).rejects.toThrow(
         ForbiddenException,
       );
+    });
+  });
+
+  describe('8. Closed Admin Activity', () => {
+    it('logs an admin account closure with the closing super admin details', async () => {
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+        id: 12,
+        firstName: 'Tunde',
+        lastName: 'Akin',
+        username: 'odofin',
+        email: 'abamoda8j@protonmail.com',
+        roleName: 'subadmin',
+        clerkUserId: null,
+        admin: null,
+        subAdmin: { subAdminPermissions: [{ permissionId: 1 }] },
+      });
+
+      const txMock = {
+        user: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 3,
+            firstName: 'Babat',
+            lastName: 'Ojo',
+            username: 'babat',
+            roleName: 'superadmin',
+          }),
+          update: jest.fn().mockResolvedValue({ roleName: 'deleted' }),
+        },
+        subAdmin: { deleteMany: jest.fn() },
+        admin: { deleteMany: jest.fn() },
+        userCard: { deleteMany: jest.fn() },
+        userDevice: { deleteMany: jest.fn() },
+      };
+      (prisma.$transaction as jest.Mock).mockImplementation(async (cb) => cb(txMock));
+      const accessChangeService = (service as any).accessChangeService;
+      accessChangeService.record = jest.fn().mockResolvedValue([]);
+      accessChangeService.publish = jest.fn().mockResolvedValue(undefined);
+
+      await expect(service.deleteAdmin(12, 3)).resolves.toEqual({
+        message: 'Admin deleted successfully',
+      });
+
+      expect(accessChangeService.record).toHaveBeenCalledWith(
+        txMock,
+        expect.objectContaining({
+          roleAfter: 'deleted',
+        }),
+      );
+      expect(taskService.recordAdminAccountClosed).toHaveBeenCalledWith({
+        targetAdmin: {
+          id: 12,
+          username: 'odofin',
+          email: 'abamoda8j@protonmail.com',
+        },
+        closedBy: {
+          id: 3,
+          username: 'babat',
+        },
+      });
     });
   });
 });

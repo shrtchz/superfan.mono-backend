@@ -345,7 +345,7 @@ func (qc *QuizController) QuickStart(ctx *gin.Context) {
 	questionPref := strings.TrimSpace(req.QuestionPreference)
 	timePref := strings.TrimSpace(req.TimePreference)
 	if questionPref == "" {
-		questionPref = "25"
+		questionPref = "10"
 	}
 	if timePref == "" {
 		timePref = "5"

@@ -258,8 +258,13 @@ func BuildJournalLines(in JournalInput) ([]models.LedgerJournalLine, error) {
 		add(dstCode, dstName, dstType, 0, amount)
 
 	case KindRewardCredit:
+		rewardAccount := strings.TrimSpace(in.WalletAccount)
+		if rewardAccount == "" {
+			rewardAccount = AccountTypeSavings
+		}
+		liabCode, liabName, liabType := walletLiabilityAccount(rewardAccount)
 		add(AccountCodeRewardsExpense, "Rewards expense", AccountTypePlatform, amount, 0)
-		add(AccountCodeSavingsLiability, "Savings wallet liability", AccountTypeSavings, 0, amount)
+		add(liabCode, liabName, liabType, 0, amount)
 
 	case KindWithdrawal:
 		liabCode, liabName, liabType := walletLiabilityAccount(in.WalletAccount)

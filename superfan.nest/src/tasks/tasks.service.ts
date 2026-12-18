@@ -807,13 +807,29 @@ export class TaskService {
         return activities.map((activity) => {
           if (!activity.actorId) return activity;
           const user = userMap.get(activity.actorId);
+          const metadata = (activity.metadata || {}) as Record<string, any>;
+          const shouldMaskEmail = metadata.mask_email === true;
           // If actor is soft-deleted or completely removed from User table
           if (!user || user.isDeleted) {
+            const preservesActorName =
+              activity.type === ActivityType.admin_account_closed ||
+              activity.type === ActivityType.client_account_closed ||
+              activity.type === ActivityType.client_account_banned ||
+              activity.type === ActivityType.client_account_unbanned ||
+              String(metadata.event || '').startsWith('client_');
             return {
               ...activity,
-              actorName: '[Closed Account]',
+              actorName: preservesActorName
+                ? activity.actorName
+                : '[Closed Account]',
               actorEmail: activity.actorEmail ? this.maskEmail(activity.actorEmail) : '',
               isActorDeleted: true,
+            };
+          }
+          if (shouldMaskEmail) {
+            return {
+              ...activity,
+              actorEmail: activity.actorEmail ? this.maskEmail(activity.actorEmail) : '',
             };
           }
           return activity;

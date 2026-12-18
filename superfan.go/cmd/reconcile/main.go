@@ -7,7 +7,6 @@ import (
 	"log"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/joho/godotenv"
 	"gorm.io/driver/postgres"
@@ -43,10 +42,10 @@ func main() {
 
 	// 1. Inspect Wallet balance consistency
 	var walletStats struct {
-		TotalWallets      int64   `gorm:"column:total_wallets"`
-			CheckingSum       float64 `gorm:"column:checking_sum"`
-			SavingsSum        float64 `gorm:"column:savings_sum"`
-			}
+		TotalWallets int64   `gorm:"column:total_wallets"`
+		CheckingSum  float64 `gorm:"column:checking_sum"`
+		SavingsSum   float64 `gorm:"column:savings_sum"`
+	}
 	db.Raw(`
 		SELECT
 			COUNT(*) AS total_wallets,
@@ -94,10 +93,10 @@ func main() {
 
 	if *inspectSavings {
 		var rows []struct {
-			UserID      int     `gorm:"column:user_id"`
+			UserID         int     `gorm:"column:user_id"`
 			SavingsBalance float64 `gorm:"column:savings_balance"`
-			LedgerNet   float64 `gorm:"column:ledger_net"`
-			Diff        float64 `gorm:"column:diff"`
+			LedgerNet      float64 `gorm:"column:ledger_net"`
+			Diff           float64 `gorm:"column:diff"`
 		}
 		db.Raw(`
 			WITH ledger_by_user AS (
@@ -153,62 +152,17 @@ func main() {
 		return
 	}
 
-	// 4. Backfill inside a single atomic transaction
+	// 4. Rebuild journals inside a single atomic transaction
 	err = db.Transaction(func(tx *gorm.DB) error {
-		// personalBalance and goldBalance columns have been dropped; nothing to sync
-
-		// Rebuild LedgerJournalLine cleanly for all settled/held transactions
 		if err := tx.Exec(`DELETE FROM "LedgerJournalLine"`).Error; err != nil {
 			return err
 		}
-
-		// Fetch completed/held transactions
-		var txs []models.WalletTransaction
-		if err := tx.Raw(`
-			SELECT wt.*
-			FROM "WalletTransaction" wt
-			WHERE UPPER(COALESCE(wt."status", '')) IN ('COMPLETED', 'SUCCESS', 'PAID', 'HELD')
-			  AND wt."amount" > 0
-			ORDER BY wt."id" ASC
-		`).Scan(&txs).Error; err != nil {
+		result, err := accounting.EnsureLedgerJournals(ctx, tx)
+		if err != nil {
 			return err
 		}
-
-		var createdJournals int
-		var updatedMeta int
-		for i := range txs {
-			wTx := &txs[i]
-			in := inferJournalInput(wTx)
-			cls := inferClassification(wTx, in)
-
-			updates := map[string]interface{}{}
-			if wTx.Provider == nil || strings.TrimSpace(*wTx.Provider) == "" {
-				updates["provider"] = cls.Provider
-			}
-			if wTx.AccountType == nil || strings.TrimSpace(*wTx.AccountType) == "" {
-				updates["account_type"] = cls.AccountType
-			}
-			if in.Kind == accounting.KindRewardCredit {
-				if strVal(wTx.AccountType) != accounting.AccountTypePlatform {
-					updates["account_type"] = accounting.AccountTypePlatform
-				}
-				if strVal(wTx.Provider) != accounting.ProviderInApp {
-					updates["provider"] = accounting.ProviderInApp
-				}
-			}
-			if len(updates) > 0 {
-				if err := tx.Model(&models.WalletTransaction{}).Where(`"id" = ?`, wTx.ID).Updates(updates).Error; err != nil {
-					return err
-				}
-				updatedMeta++
-			}
-
-			if err := accounting.PostJournalTx(tx, wTx, in); err != nil {
-				return fmt.Errorf("failed to post journal for tx id=%d: %w", wTx.ID, err)
-			}
-			createdJournals++
-		}
-		fmt.Printf("[APPLY] Updated metadata on %d transactions; posted balanced journals for %d transactions.\n", updatedMeta, createdJournals)
+		fmt.Printf("[APPLY] Updated metadata on %d transactions; posted balanced journals for %d transactions (removed %d stale).\n",
+			result.Updated, result.Backfilled, result.Removed)
 		return nil
 	})
 	if err != nil {
@@ -223,143 +177,4 @@ func main() {
 		recAfter.TotalDebits, recAfter.TotalCredits, recAfter.TrialBalanceDiff, recAfter.JournalBalanced,
 		recAfter.WalletCheckingTotal, recAfter.LedgerCheckingLiab, recAfter.CheckingDiff,
 		recAfter.WalletSavingsTotal, recAfter.LedgerSavingsLiab, recAfter.SavingsDiff, recAfter.IsReconciled)
-}
-
-func strVal(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return strings.TrimSpace(*p)
-}
-
-func inferGateway(wTx *models.WalletTransaction) string {
-	if p := strVal(wTx.Provider); p != "" {
-		return accounting.NormalizeProvider(p)
-	}
-	ref := strings.ToUpper(strVal(wTx.TrxRef))
-	if ref == "" {
-		ref = strings.ToUpper(strVal(wTx.Reference))
-	}
-	switch {
-	case strings.HasPrefix(ref, "MNFY"):
-		return "Monnify"
-	case strings.HasPrefix(ref, "FLW"):
-		return "Flutterwave"
-	case strings.HasPrefix(ref, "BIT") || strings.HasPrefix(ref, "BTN"):
-		return "Bitnob"
-	case strings.HasPrefix(ref, "BACHS"):
-		return "Bachs"
-	}
-	pm := strings.ToUpper(strVal(wTx.PaymentMethod))
-	switch pm {
-	case "WALLET", "IN-APP", "INAPP":
-		return accounting.ProviderInApp
-	case "CARD", "ACCOUNT_TRANSFER", "BANKTRANSFER", "BANK_TRANSFER":
-		return "Monnify"
-	case "STABLE_COIN":
-		return "Bitnob"
-	}
-	if strings.EqualFold(wTx.Currency, "USDC") || strings.EqualFold(wTx.Currency, "USDT") {
-		return "Bitnob"
-	}
-	return accounting.ProviderInApp
-}
-
-func inferPurpose(wTx *models.WalletTransaction) string {
-	tt := strings.ToUpper(strVal(wTx.TransactionType))
-	desc := strings.ToLower(strVal(wTx.Description))
-	switch {
-	case strings.Contains(tt, "AD_REFUND") || strings.Contains(desc, "ad rejection refund"):
-		return "ad_refund"
-	case strings.Contains(tt, "ADS") || strings.Contains(desc, "ad campaign") || strings.Contains(desc, "ads"):
-		return "ad_payment"
-	case strings.Contains(tt, "SUB") || strings.Contains(desc, "subscription"):
-		return "subscription_payment"
-	case strings.Contains(tt, "SHOP") || strings.Contains(desc, "shop") || strings.Contains(desc, "merch"):
-		return "shop_payment"
-	default:
-		return strings.ToLower(tt)
-	}
-}
-
-func inferJournalInput(wTx *models.WalletTransaction) accounting.JournalInput {
-	tt := strings.ToUpper(strVal(wTx.TransactionType))
-	tp := strings.ToUpper(strVal(wTx.Type))
-	pm := strings.ToUpper(strVal(wTx.PaymentMethod))
-	acct := accounting.NormalizeWalletAccount(strVal(wTx.AccountType))
-	prov := inferGateway(wTx)
-	purpose := inferPurpose(wTx)
-	fee := 0.0
-	if wTx.Fee != nil {
-		fee = *wTx.Fee
-	}
-	createdAt := wTx.CreatedAt
-	if createdAt.IsZero() {
-		createdAt = time.Now()
-	}
-
-	var kind accounting.TxKind
-	switch {
-	case tt == "SETTLEMENT":
-		kind = accounting.KindSettlement
-	case tt == "TRANSFER" || tp == "TRANSFER":
-		kind = accounting.KindWalletTransfer
-	case tt == "VERSUS_ESCROW_DEBIT":
-		kind = accounting.KindEscrowHold
-		prov = accounting.ProviderInApp
-	case tt == "VERSUS_ESCROW_REFUND" || tt == "VERSUS_WIN" || strings.Contains(tt, "VERSUS") && tp == "CREDIT":
-		kind = accounting.KindEscrowRelease
-		prov = accounting.ProviderInApp
-	case tt == "REWARD" || strVal(wTx.RewardType) != "":
-		kind = accounting.KindRewardCredit
-		acct = accounting.AccountTypeSavings
-		prov = accounting.ProviderInApp
-	case tt == "AD_REFUND" || tt == "REFUND":
-		if prov == accounting.ProviderInApp || strings.Contains(tt, "AD_REFUND") {
-			kind = accounting.KindWalletRefund
-			prov = accounting.ProviderInApp
-		} else {
-			kind = accounting.KindExternalRefund
-		}
-	case tt == "WITHDRAWAL":
-		kind = accounting.KindWithdrawal
-	case tt == "DEPOSIT":
-		kind = accounting.KindExternalDeposit
-	case prov != accounting.ProviderInApp && (pm == "CARD" || pm == "ACCOUNT_TRANSFER" || pm == "STABLE_COIN" || strings.EqualFold(strVal(wTx.AccountType), "Platform")):
-		kind = accounting.KindExternalPurchase
-	case tp == "CREDIT":
-		kind = accounting.KindExternalDeposit
-	default:
-		kind = accounting.KindWalletPurchase
-		prov = accounting.ProviderInApp
-	}
-
-	targetAcct := accounting.AccountTypeSavings
-	if kind == accounting.KindWalletTransfer && acct == accounting.AccountTypeSavings {
-		targetAcct = accounting.AccountTypeChecking
-	}
-
-	return accounting.JournalInput{
-		TransactionID: wTx.ID,
-		TrxRef:        strVal(wTx.TrxRef),
-		Kind:          kind,
-		Purpose:       purpose,
-		Amount:        wTx.Amount,
-		Fee:           fee,
-		Currency:      wTx.Currency,
-		Provider:      prov,
-		WalletAccount: acct,
-		TargetAccount: targetAcct,
-		CreatedAt:     createdAt,
-	}
-}
-
-func inferClassification(wTx *models.WalletTransaction, in accounting.JournalInput) accounting.ClassificationResult {
-	return accounting.ClassifyTransaction(accounting.ClassificationInput{
-		UserID:          wTx.UserID,
-		UserDisplayName: wTx.ClientName,
-		Kind:            in.Kind,
-		WalletAccount:   in.WalletAccount,
-		ExternalGateway: in.Provider,
-	})
 }

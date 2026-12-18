@@ -555,6 +555,10 @@ func (s *ledgerServiceImpl) runReconciliation(ctx context.Context, scheduled boo
 				}
 			}
 
+			if _, err := accounting.EnsureLedgerJournals(ctx, tx); err != nil {
+				return fmt.Errorf("backfill ledger journals before reconciliation: %w", err)
+			}
+
 			var err error
 			report, err = accounting.ReconcileWalletsAndLedger(ctx, tx)
 			if err != nil {
