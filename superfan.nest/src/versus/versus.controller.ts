@@ -104,12 +104,20 @@ export class VersusController {
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('filter') filter?: string,
+    @Query('playerId') playerId?: string,
+    @Query('participatedOnly') participatedOnly?: string,
   ) {
     this.ensureAdmin(req);
+    const parsedPlayerId = playerId ? Number(playerId) : undefined;
+    const onlyParticipated =
+      String(participatedOnly || '').toLowerCase() === 'true' ||
+      participatedOnly === '1';
     return this.versusService.getAdminVersusLedger(
       Number(page) || 1,
       Number(limit) || 10,
       filter,
+      parsedPlayerId && Number.isFinite(parsedPlayerId) ? parsedPlayerId : undefined,
+      onlyParticipated,
     );
   }
 
@@ -142,8 +150,12 @@ export class VersusController {
   }
 
   @Get('jackpot/active')
-  async getActiveJackpot() {
-    return this.versusService.getActiveJackpot();
+  async getActiveJackpot(@Req() req: any) {
+    const userId = Number(req?.user?.id);
+    return this.versusService.getActiveJackpot(
+      new Date(),
+      Number.isFinite(userId) && userId > 0 ? userId : undefined,
+    );
   }
 
   @Get(':id')
