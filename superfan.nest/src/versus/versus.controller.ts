@@ -103,11 +103,13 @@ export class VersusController {
     @Req() req: any,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @Query('filter') filter?: string,
   ) {
     this.ensureAdmin(req);
     return this.versusService.getAdminVersusLedger(
       Number(page) || 1,
       Number(limit) || 10,
+      filter,
     );
   }
 

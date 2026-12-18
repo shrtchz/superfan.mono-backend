@@ -1871,7 +1871,28 @@ async getCard(userId: number): Promise<any> {
 
 
   /** New: full-text / prefix search via Elasticsearch with database fallback */
-  async searchUsersByUsername(query: string, limit = 10) {
+  async searchUsersByUsername(query: string, limit = 10, jackpotEligible = false) {
+    if (jackpotEligible) {
+      return prisma.user.findMany({
+        where: {
+          username: { contains: query, mode: 'insensitive' },
+          roleName: 'client',
+          active: true,
+          isBanned: false,
+          dailyStreak: { gte: 7 },
+        },
+        select: {
+          id: true,
+          username: true,
+          profilePicture: true,
+          firstName: true,
+          lastName: true,
+          dailyStreak: true,
+        },
+        take: limit,
+      });
+    }
+
     let results: any[] = [];
     try {
       results = await this.es.searchUsers(query, limit);

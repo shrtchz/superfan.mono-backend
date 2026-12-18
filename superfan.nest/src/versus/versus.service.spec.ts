@@ -1053,7 +1053,7 @@ describe('VersusService', () => {
             userId: 1,
             amount: 2000,
             account_type: 'savings',
-            transactionType: 'VERSUS_JACKPOT_PAYOUT',
+            transactionType: 'VERSUS_ESCROW_PAYOUT',
           }),
         }),
       );
@@ -1310,26 +1310,25 @@ describe('VersusService', () => {
   });
 
   describe('getAdminVersusSummary', () => {
-    it('returns global summary where Live + Schedule === Total Versus and sums paid jackpots', async () => {
-      prismaMock.versusRequest.count.mockResolvedValueOnce(15); // totalVersus
-      prismaMock.versusRequest.count.mockResolvedValueOnce(6);  // totalScheduleH2H
-      prismaMock.walletTransaction.aggregate.mockResolvedValueOnce({
-        _sum: { amount: 18500 },
-      });
+    it('returns global summary with mutually exclusive Live + Schedule + Jackpot === Total and per-mode payouts', async () => {
+      prismaMock.versusRequest.count.mockResolvedValueOnce(22); // totalVersus
+      prismaMock.versusRequest.count.mockResolvedValueOnce(5);  // totalScheduleH2H
+      prismaMock.versusRequest.count.mockResolvedValueOnce(4);  // totalJackpot
+      prismaMock.versusRequest.aggregate.mockResolvedValueOnce({ _sum: { jackpotWon: 8000 } }); // livePaidOut
+      prismaMock.versusRequest.aggregate.mockResolvedValueOnce({ _sum: { jackpotWon: 3200 } }); // schedulePaidOut
+      prismaMock.versusRequest.aggregate.mockResolvedValueOnce({ _sum: { jackpotWon: 1500 } }); // jackpotPaidOut
 
       const summary = await service.getAdminVersusSummary();
-      expect(summary.totalVersus).toBe(15);
-      expect(summary.totalScheduleH2H).toBe(6);
-      expect(summary.totalLive1v1).toBe(9);
-      expect(summary.totalLive1v1 + summary.totalScheduleH2H).toBe(summary.totalVersus);
-      expect(summary.totalJackpotsWon).toBe(18500);
-      expect(prismaMock.walletTransaction.aggregate).toHaveBeenCalledWith({
-        _sum: { amount: true },
-        where: {
-          transactionType: 'VERSUS_JACKPOT_PAYOUT',
-          status: 'SUCCESS',
-        },
-      });
+      expect(summary.totalVersus).toBe(22);
+      expect(summary.totalScheduleH2H).toBe(5);
+      expect(summary.totalJackpot).toBe(4);
+      expect(summary.totalLive1v1).toBe(13);
+      expect(summary.totalLive1v1 + summary.totalScheduleH2H + summary.totalJackpot).toBe(summary.totalVersus);
+      expect(summary.livePaidOut).toBe(8000);
+      expect(summary.schedulePaidOut).toBe(3200);
+      expect(summary.jackpotPaidOut).toBe(1500);
+      expect(summary.totalJackpotsWon).toBe(1500);
+      expect(summary.formattedTotalJackpotsWon).toBe('NGN 1,500');
     });
   });
 

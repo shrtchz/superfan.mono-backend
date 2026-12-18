@@ -418,6 +418,8 @@ model VersusRequest {
   hostId                 Int
   opponentId             Int
   mode                   String
+  isAppFunded            Boolean   @default(false)
+  jackpotCampaignId      String?
   jackpot                Float
   hostShare              Float
   opponentShare          Float
@@ -468,6 +470,8 @@ model VersusRequest {
   @@index([hostId])
   @@index([opponentId])
   @@index([status, expiresAt])
+  @@index([isAppFunded, jackpotCampaignId])
+  @@index([mode])
 }
 
 model Friend {
