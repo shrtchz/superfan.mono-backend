@@ -165,7 +165,6 @@ export class QuizController {
       quizTimeSeconds,
       quizTime,
       responses,
-      ad_bonuses = 0,
     } = body;
 
     this.assertOwnerOrAdmin(req, userId);
@@ -186,7 +185,7 @@ export class QuizController {
       effectiveUserId,
       rewardType,
       effectiveQuizTimeSeconds,
-      ad_bonuses,
+      0,
       responses,
     );
   }
@@ -215,7 +214,6 @@ export class QuizController {
     @Query('userId') userId: number,
     @Query('rewardType') rewardType: string,
     @Query('quizTime') quizTime: string,
-    @Query('ad_bonuses') ad_bonuses: number
   ) {
     this.assertOwnerOrAdmin(req, userId);
     const effectiveUserId = this.isAdmin(req) && userId ? userId : req.user.id;
@@ -224,7 +222,6 @@ export class QuizController {
         effectiveUserId,
         rewardType,
         quizTime,
-        ad_bonuses
       );
 
     return {
@@ -629,9 +626,13 @@ async getOngoingLiveQuiz(@Req() req: any, @Param('id', ParseIntPipe) id: number)
   }
 
   @Get('/get-quiz-answer/:id')
-  async getQuizAnswer(@Param('id') id: string) {
+  async getQuizAnswer(@Req() req: any, @Param('id') id: string) {
     try {
-      return await this.quizService.getQuizAnswer(id);
+      const authHeader =
+        typeof req?.headers?.authorization === 'string'
+          ? req.headers.authorization
+          : undefined;
+      return await this.quizService.getQuizAnswer(id, authHeader);
     } catch (error) {
       throw failureResponse(error || 'Failed to get quiz answer');
     }

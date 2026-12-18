@@ -988,6 +988,9 @@ func (s *adsServiceImpl) CreateCampaign(ctx context.Context, req *CreateCampaign
 	}
 
 	rule := ResolvePlacementConfig(placementInput)
+	if rule.PointsAwardActive {
+		rule.PointsAwardAmount = s.getAdsPointsToNairaRate(ctx)
+	}
 
 	days := req.Days
 	if req.RunContinuously {

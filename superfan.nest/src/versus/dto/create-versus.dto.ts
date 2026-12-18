@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsNumber, IsPositive, IsString, IsIn, IsOptional, IsBoolean, Min } from 'class-validator';
+import { IsNotEmpty, IsNumber, IsPositive, IsString, IsIn, IsOptional, IsBoolean, Min, Max } from 'class-validator';
 
 export class ConfigureJackpotDto {
   @IsNumber()
@@ -41,7 +41,7 @@ export class CreateVersusDto {
 
   @IsString()
   @IsNotEmpty()
-  @IsIn(['Live 1v1', 'Schedule H2H', 'LIVE_1V1', 'SCHEDULE_H2H'])
+  @IsIn(['Live 1v1', 'Schedule H2H', 'Jackpot 1v1', 'LIVE_1V1', 'SCHEDULE_H2H', 'JACKPOT_1V1'])
   mode: string;
 
   @IsNumber()
@@ -106,15 +106,23 @@ export class ToggleReadyDto {
 
 export class SubmitVersusResultDto {
   @IsNumber()
+  @Min(0)
+  @Max(500)
   score: number;
 
   @IsNumber()
+  @Min(0)
+  @Max(86400)
   timeSeconds: number;
 
   @IsNumber()
+  @Min(0)
+  @Max(100)
   accuracy: number;
 
   @IsNumber()
+  @Min(0)
+  @Max(500)
   streak: number;
 
   @IsOptional()

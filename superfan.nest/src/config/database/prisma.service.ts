@@ -15,6 +15,9 @@ export class PrismaService extends PrismaClient {
         rejectUnauthorized: false,
       },
     });
+    pool.on('connect', (client) => {
+      void client.query("SET TIME ZONE 'UTC'").catch(() => undefined);
+    });
     const adapter = new PrismaPg(pool);
     super({ adapter, log: ['info', 'warn', 'error'] });
   }

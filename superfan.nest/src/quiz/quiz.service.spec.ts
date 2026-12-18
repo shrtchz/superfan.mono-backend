@@ -1,6 +1,7 @@
 import {
   addLeaderboardInviteeFlags,
   addLeaderboardUsersWithoutActivity,
+  buildLeaderboardEntryFromCompletedQuiz,
   rankLeaderboardUsers,
   sortLeaderboardByPosition,
   buildLiveQuizLeaderboardRows,
@@ -301,5 +302,29 @@ describe('calculateLeaderboardAccuracy', () => {
       { selectedAnswer: null, correctAnswer: 'C' },
     ];
     expect(calculateLeaderboardAccuracy(rows)).toBe(50);
+  });
+});
+
+describe('buildLeaderboardEntryFromCompletedQuiz', () => {
+  it('preserves quizTimeSeconds for score tie-breaking', () => {
+    const entry = buildLeaderboardEntryFromCompletedQuiz({
+      userId: 7,
+      correctAnswers: 10,
+      attemptedAnswers: 10,
+      totalQuestions: 10,
+      baseScore: 4000,
+      accuracyBonus: 2000,
+      speedBonus: 1000,
+      streakMultiplier: 0,
+      adBonuses: 0,
+      quizTimeSeconds: 145,
+      quizTime: '145',
+      testLevel: 'basic',
+      createdAt: new Date('2026-12-01T10:00:00Z'),
+      completedAt: new Date('2026-12-01T10:02:25Z'),
+    });
+
+    expect(entry.quizTimeSeconds).toBe(145);
+    expect(entry.totalScore).toBe(10);
   });
 });

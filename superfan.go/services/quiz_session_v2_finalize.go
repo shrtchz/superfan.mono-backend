@@ -191,8 +191,10 @@ func (s *QuizSessionV2Service) finalizeSession(
 
 		accuracyGain = int(math.Round(float64(baseScore) * (float64(accuracyBonusPercent) / 100.0)))
 		speedGain = int(math.Round(float64(baseScore) * (float64(speedBonusPercent) / 100.0)))
-		adBonusPoints = req.AdBonuses
-		totalPoints = baseScore + accuracyGain + speedGain + adBonusPoints + streakBonus
+		// Mid-quiz ad rewards are credited directly to the wallet by the ads
+		// service at the admin ads rate; ignore client-supplied ad bonuses here.
+		adBonusPoints = 0
+		totalPoints = baseScore + accuracyGain + speedGain + streakBonus
 		amountInNaira, _, finalUSDCAmount, finalUSDTAmount = convertTotalEarningToRewardAmounts(totalPoints)
 
 		updated := tx.Model(&models.OngoingQuiz{}).
@@ -240,19 +242,20 @@ func (s *QuizSessionV2Service) finalizeSession(
 			leaderboardRows := make([]models.QuizLeaderboard, 0, len(submission.Responses))
 			for _, item := range submission.Responses {
 				leaderboardRows = append(leaderboardRows, models.QuizLeaderboard{
-					UserID:         strconv.Itoa(req.UserID),
-					QuizID:         item.QuizID.Hex(),
-					Subject:        item.Subject,
-					TestLevel:      testLevel,
-					Score:          intPtr(submission.Score),
-					SelectedAnswer: item.SelectedAnswer,
-					QuizTime:       &quizTime,
-					AccuracyBonus:  &accuracyLabel,
-					CorrectAnswer:  item.CorrectAnswer,
-					Earning:        item.Earning,
-					SubmittedAt:    submission.SubmittedAt,
-					CreatedAt:      now,
-					UpdatedAt:      now,
+					UserID:          strconv.Itoa(req.UserID),
+					QuizID:          item.QuizID.Hex(),
+					Subject:         item.Subject,
+					TestLevel:       testLevel,
+					Score:           intPtr(submission.Score),
+					SelectedAnswer:  item.SelectedAnswer,
+					QuizTimeSeconds: intPtr(quizTimeSeconds),
+					QuizTime:        &quizTime,
+					AccuracyBonus:   &accuracyLabel,
+					CorrectAnswer:   item.CorrectAnswer,
+					Earning:         item.Earning,
+					SubmittedAt:     submission.SubmittedAt,
+					CreatedAt:       now,
+					UpdatedAt:       now,
 				})
 			}
 			if err := tx.Create(&leaderboardRows).Error; err != nil {
@@ -367,7 +370,7 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 	}
 	dailyStreak := streakTransition.currentDays
 	streakBonus := getStreakBonusPoints(streakTransition.bonusDays)
-	totalPoints := streakBonus + req.AdBonuses
+	totalPoints := streakBonus
 	amountInNaira, _, finalUSDCAmount, finalUSDTAmount := convertTotalEarningToRewardAmounts(totalPoints)
 
 	testSubject := lookup.record.Subject
@@ -392,7 +395,7 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 				"accuracyBonus":       0,
 				"speedBonus":          0,
 				"streakMultiplier":    streakBonus,
-				"adBonuses":           req.AdBonuses,
+				"adBonuses":           0,
 				"earnedAmount":        totalPoints,
 				"timeRemaining":       0,
 				"updatedAt":           now,
@@ -460,7 +463,7 @@ func (s *QuizSessionV2Service) completeSessionWithZeroAnswers(
 			"accuracy": map[string]interface{}{"percent": 0, "points": 0},
 			"speed":    map[string]interface{}{"percent": 0, "points": 0},
 			"streak":   map[string]interface{}{"days": dailyStreak, "points": streakBonus},
-			"ads":      map[string]interface{}{"points": req.AdBonuses},
+			"ads":      map[string]interface{}{"points": 0},
 		},
 	}
 
@@ -947,6 +950,7 @@ func (s *QuizSessionV2Service) replayFinalizedSession(
 type referralFirstTestNotification struct {
 	ReferrerID      int
 	RefereeUsername string
+	AmountNaira     float64
 }
 
 func awardReferralFirstTestReward(tx *gorm.DB, refereeID int, now time.Time) (*referralFirstTestNotification, error) {
@@ -975,7 +979,8 @@ func awardReferralFirstTestReward(tx *gorm.DB, refereeID int, now time.Time) (*r
 		return nil, nil
 	}
 
-	if err := creditReferralTestBonus(tx, referral.ReferrerID, 10000, "referral_first_test_referrer", "Referral Bonus - First Test", now); err != nil {
+	amountNaira, err := creditReferralTestBonus(tx, referral.ReferrerID, 10000, "referral_first_test_referrer", "Referral Bonus - First Test", now)
+	if err != nil {
 		return nil, err
 	}
 
@@ -990,6 +995,7 @@ func awardReferralFirstTestReward(tx *gorm.DB, refereeID int, now time.Time) (*r
 	return &referralFirstTestNotification{
 		ReferrerID:      referral.ReferrerID,
 		RefereeUsername: refereeUsername,
+		AmountNaira:     amountNaira,
 	}, nil
 }
 
@@ -1006,6 +1012,7 @@ func notifyReferralFirstTestBonus(notification *referralFirstTestNotification) {
 	payload, err := json.Marshal(map[string]interface{}{
 		"referrerId":      notification.ReferrerID,
 		"refereeUsername": notification.RefereeUsername,
+		"amountNaira":     notification.AmountNaira,
 	})
 	if err != nil {
 		log.Printf("[Referral] Failed to encode first-test notification: %v", err)
@@ -1051,10 +1058,10 @@ func creditSavingsWallet(tx *gorm.DB, userID int, amountInNaira float64) error {
 	}).Error
 }
 
-func creditReferralTestBonus(tx *gorm.DB, userID, points int, pointType, title string, now time.Time) error {
+func creditReferralTestBonus(tx *gorm.DB, userID, points int, pointType, title string, now time.Time) (float64, error) {
 	amountInNaira := float64(points) / float64(getPointsToNairaRate())
 	if err := creditSavingsWallet(tx, userID, amountInNaira); err != nil {
-		return err
+		return 0, err
 	}
 
 	pointReference := "POINTS_" + uuid.NewString()
@@ -1067,17 +1074,17 @@ func creditReferralTestBonus(tx *gorm.DB, userID, points int, pointType, title s
 		AccountType: "Savings",
 		CreatedAt:   now,
 	}).Error; err != nil {
-		return err
+		return 0, err
 	}
 
 	updatedUser := tx.Model(&models.User{}).
 		Where("id = ?", userID).
 		Update("lifetime_points", gorm.Expr("lifetime_points + ?", points))
 	if updatedUser.Error != nil {
-		return updatedUser.Error
+		return 0, updatedUser.Error
 	}
 	if updatedUser.RowsAffected != 1 {
-		return fmt.Errorf("user not found for referral reward user %d", userID)
+		return 0, fmt.Errorf("user not found for referral reward user %d", userID)
 	}
 
 	transactionType := "credit"
@@ -1105,7 +1112,7 @@ func creditReferralTestBonus(tx *gorm.DB, userID, points int, pointType, title s
 		CreatedAt:       now,
 	}
 	if err := tx.Create(&wTx).Error; err != nil {
-		return err
+		return 0, err
 	}
 	if err := accounting.PostJournalTx(tx, &wTx, accounting.JournalInput{
 		Kind:          accounting.KindRewardCredit,
@@ -1116,10 +1123,10 @@ func creditReferralTestBonus(tx *gorm.DB, userID, points int, pointType, title s
 		Provider:      inAppProvider,
 		WalletAccount: accounting.AccountTypeSavings,
 	}); err != nil {
-		return err
+		return 0, err
 	}
 
-	return tx.Create(&models.ActivityWallet{
+	if err := tx.Create(&models.ActivityWallet{
 		UserID:      userID,
 		Type:        "credit",
 		Title:       title,
@@ -1128,7 +1135,11 @@ func creditReferralTestBonus(tx *gorm.DB, userID, points int, pointType, title s
 		Currency:    "NGN",
 		Status:      "SUCCESS",
 		CreatedAt:   now,
-	}).Error
+	}).Error; err != nil {
+		return 0, err
+	}
+
+	return amountInNaira, nil
 }
 
 func creditQuizReward(tx *gorm.DB, userID int, amountInNaira float64, subject string, score int, totalPoints int, now time.Time) error {

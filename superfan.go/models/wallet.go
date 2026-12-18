@@ -130,20 +130,21 @@ func (Point) TableName() string {
 }
 
 type QuizLeaderboard struct {
-	ID             int       `gorm:"column:id;primaryKey" json:"id"`
-	UserID         string    `gorm:"column:userId" json:"userId"`
-	QuizID         string    `gorm:"column:quizId" json:"quizId"`
-	Subject        string    `gorm:"column:subject" json:"subject"`
-	TestLevel      string    `gorm:"column:testLevel" json:"testLevel"`
-	Score          *int      `gorm:"column:score" json:"score"`
-	SelectedAnswer string    `gorm:"column:selectedAnswer" json:"selectedAnswer"`
-	QuizTime       *string   `gorm:"column:quizTime" json:"quizTime"`
-	AccuracyBonus  *string   `gorm:"column:accuracyBonus" json:"accuracyBonus"`
-	CorrectAnswer  string    `gorm:"column:correctAnswer" json:"correctAnswer"`
-	Earning        int       `gorm:"column:earning" json:"earning"`
-	SubmittedAt    time.Time `gorm:"column:submittedAt" json:"submittedAt"`
-	CreatedAt      time.Time `gorm:"column:createdAt" json:"createdAt"`
-	UpdatedAt      time.Time `gorm:"column:updatedAt" json:"updatedAt"`
+	ID              int       `gorm:"column:id;primaryKey" json:"id"`
+	UserID          string    `gorm:"column:userId" json:"userId"`
+	QuizID          string    `gorm:"column:quizId" json:"quizId"`
+	Subject         string    `gorm:"column:subject" json:"subject"`
+	TestLevel       string    `gorm:"column:testLevel" json:"testLevel"`
+	Score           *int      `gorm:"column:score" json:"score"`
+	SelectedAnswer  string    `gorm:"column:selectedAnswer" json:"selectedAnswer"`
+	QuizTimeSeconds *int      `gorm:"column:quizTimeSeconds" json:"quizTimeSeconds"`
+	QuizTime        *string   `gorm:"column:quizTime" json:"quizTime"`
+	AccuracyBonus   *string   `gorm:"column:accuracyBonus" json:"accuracyBonus"`
+	CorrectAnswer   string    `gorm:"column:correctAnswer" json:"correctAnswer"`
+	Earning         int       `gorm:"column:earning" json:"earning"`
+	SubmittedAt     time.Time `gorm:"column:submittedAt" json:"submittedAt"`
+	CreatedAt       time.Time `gorm:"column:createdAt" json:"createdAt"`
+	UpdatedAt       time.Time `gorm:"column:updatedAt" json:"updatedAt"`
 }
 
 func (QuizLeaderboard) TableName() string {

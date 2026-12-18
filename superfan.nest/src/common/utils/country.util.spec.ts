@@ -104,7 +104,9 @@ describe('country.util', () => {
         ]),
       );
       expect(
-        filters.some((f) => f.country.contains === 'NG'),
+        filters.some(
+          (f) => 'contains' in f.country && f.country.contains === 'NG',
+        ),
       ).toBe(false);
     });
   });

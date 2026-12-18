@@ -200,11 +200,14 @@ export class NotificationController {
   @Post('/triggers/referral-first-test')
   @HttpCode(HttpStatus.OK)
   triggerReferralFirstTest(
-    @Body() body: { referrerId: number; refereeUsername: string },
+    @Body() body: { referrerId: number; refereeUsername: string; amountNaira?: number },
   ) {
     return this.notificationService.referralFirstTestBonus(
       body.referrerId,
       body.refereeUsername,
+      typeof body.amountNaira === 'number' && Number.isFinite(body.amountNaira)
+        ? body.amountNaira
+        : undefined,
     );
   }
   @UseGuards(RoleGuard)
@@ -288,7 +291,7 @@ export class NotificationController {
   @Post('/triggers/mid-quiz-ad-points')
   @HttpCode(HttpStatus.OK)
   triggerMidQuizAd(@Body() body: { userId: number; points?: number }) {
-    return this.notificationService.midQuizAdPoints(body.userId, body.points ?? 200);
+    return this.notificationService.midQuizAdPoints(body.userId, body.points);
   }
   @UseGuards(RoleGuard)
   @Roles(Role.superadmin, Role.subadmin)

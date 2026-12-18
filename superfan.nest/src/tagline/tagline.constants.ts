@@ -3,6 +3,7 @@ export const TAGLINE_SETTING_KEY = 'url_tagline';
 
 export interface TaglineDto {
   text: string;
+  previewImageUrl: string | null;
   updatedBy: string | null;
   updatedAt: string | null;
 }

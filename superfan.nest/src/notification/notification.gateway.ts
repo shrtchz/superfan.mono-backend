@@ -127,12 +127,19 @@ export class NotificationGateway
 
   sendVersusEvent(userIds: (number | string)[], event: string, payload: any) {
     if (!this.server) return;
+    const seen = new Set<string>();
     for (const uid of userIds) {
-      const socketId = this.clients.get(String(uid));
-      if (socketId) {
-        this.server.to(socketId).emit(event, payload);
-      }
+      const key = String(uid);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      // Emit to the user's room so all open tabs/devices receive the event
+      this.server.to(`notif-user-${key}`).emit(event, payload);
     }
+  }
+
+  broadcastVersusEvent(event: string, payload: any) {
+    if (!this.server) return;
+    this.server.emit(event, payload);
   }
 
   sendQuizEvent(userIds: (number | string)[], event: string, payload: any) {

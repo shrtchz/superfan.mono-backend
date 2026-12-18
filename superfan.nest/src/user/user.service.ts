@@ -26,7 +26,6 @@ import {
   normalizeCountryName,
 } from '../common/utils/country.util';
 import { PointsConversionUtil } from '../common/utils/points-conversion.util';
-import { isValidQuizTimePair } from '../common/utils/quiz-time-rules';
 import { ExchangeRateService } from '../common/services/exchange-rate.service';
 import { generateFiveUniqueRandomNumbers } from '../common/utils/utils';
 import { ElasticsearchService } from '../elasticsearch/elasticsearch.service';
@@ -43,7 +42,6 @@ import {
 } from './daily-streak';
 import { calculateTierStatistics, TierStatisticsResponse } from './tier-engine';
 import { TaskService } from '../tasks/tasks.service';
-import { ActivityType } from '../common/enums/task.enum';
 import { WalletService } from '../wallet/wallet.service';
 import {
   AuthDto,
@@ -872,14 +870,6 @@ export class UserService {
     userId: number,
     dto: UpdateOnboardingDto,
   ): Promise<any> {
-    const questionCount = Number(dto.questionPreference);
-    const timeMinutes = Number(dto.timePreference);
-    if (!isValidQuizTimePair(questionCount, timeMinutes)) {
-      throw new BadRequestException(
-        'Invalid quiz duration for the selected question count. Timed quizzes allow 24-60 seconds per question in 5-minute steps.',
-      );
-    }
-
     const questionMap = {
       '5': 'Q5',
       '10': 'Q10',
@@ -897,6 +887,20 @@ export class UserService {
       '25': 'T25',
       '30': 'T30',
     } as const;
+
+    const questionCountNum = Number.parseInt(dto.questionPreference, 10);
+    const durationMinutesNum = Number.parseInt(dto.timePreference, 10);
+    const totalSeconds = durationMinutesNum * 60;
+    if (
+      !(dto.questionPreference in questionMap) ||
+      !(dto.timePreference in timeMap) ||
+      totalSeconds < questionCountNum * 24 ||
+      totalSeconds > questionCountNum * 60
+    ) {
+      throw new BadRequestException(
+        'Time limit must allow 24–60 seconds per question for the selected question count',
+      );
+    }
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -1867,7 +1871,81 @@ async getCard(userId: number): Promise<any> {
 
 
   /** New: full-text / prefix search via Elasticsearch with database fallback */
-  async searchUsersByUsername(query: string, limit = 10) {
+  async searchUsersByUsername(
+    query: string,
+    limit = 10,
+    jackpotEligible = false,
+    excludeUserId?: number,
+  ) {
+    if (jackpotEligible) {
+      const excludedIds = new Set<number>();
+      if (excludeUserId && Number.isFinite(excludeUserId) && excludeUserId > 0) {
+        excludedIds.add(excludeUserId);
+      }
+
+      // Exclude users who already participated in the currently active Jackpot campaign
+      try {
+        const setting = await prisma.platformSetting.findUnique({
+          where: { key: 'versus_jackpot_config' },
+        });
+        if (setting?.value) {
+          const parsed = JSON.parse(setting.value);
+          const campaignId = parsed?.campaignId ? String(parsed.campaignId) : null;
+          const campaignStart = parsed?.updatedAt ? new Date(parsed.updatedAt) : null;
+          const activeMatches = await prisma.versusRequest.findMany({
+            where: {
+              AND: [
+                campaignId
+                  ? {
+                      OR: [
+                        { jackpotCampaignId: campaignId },
+                        {
+                          jackpotCampaignId: null,
+                          isAppFunded: true,
+                          ...(campaignStart ? { createdAt: { gte: campaignStart } } : {}),
+                        },
+                      ],
+                    }
+                  : {
+                      hostShare: 0,
+                      opponentShare: 0,
+                      ...(campaignStart ? { createdAt: { gte: campaignStart } } : {}),
+                    },
+                { status: { in: ['PENDING', 'ACCEPTED', 'STARTED', 'COMPLETED'] } },
+              ],
+            },
+            select: { hostId: true, opponentId: true },
+          });
+          for (const m of activeMatches) {
+            if (m.hostId) excludedIds.add(m.hostId);
+            if (m.opponentId) excludedIds.add(m.opponentId);
+          }
+        }
+      } catch {
+        // Fallback: keep base eligibility filter even if config lookup fails
+      }
+
+      return prisma.user.findMany({
+        where: {
+          username: { contains: query, mode: 'insensitive' },
+          roleName: 'client',
+          active: true,
+          isBanned: false,
+          dailyStreak: { gte: 7 },
+          ...(excludedIds.size > 0 ? { id: { notIn: Array.from(excludedIds) } } : {}),
+        },
+        select: {
+          id: true,
+          username: true,
+          profilePicture: true,
+          firstName: true,
+          lastName: true,
+          dailyStreak: true,
+        },
+        take: limit,
+      });
+    }
+
     let results: any[] = [];
     try {
       results = await this.es.searchUsers(query, limit);
@@ -2061,7 +2139,8 @@ async getCard(userId: number): Promise<any> {
     });
 
     const points = totalPoints._sum.points || 0;
-    const tierStats = calculateTierStatistics(points);
+    const pointsPerNaira = await this.pointsConversionUtil.getConversionRate();
+    const tierStats = calculateTierStatistics(points, pointsPerNaira);
 
     return {
       totalPoints: points,
@@ -2084,7 +2163,8 @@ async getCard(userId: number): Promise<any> {
     });
 
     const points = totalPoints._sum.points || 0;
-    return calculateTierStatistics(points);
+    const pointsPerNaira = await this.pointsConversionUtil.getConversionRate();
+    return calculateTierStatistics(points, pointsPerNaira);
   }
 
   async getQuizEarnings(userId: number) {
@@ -2112,9 +2192,6 @@ async getCard(userId: number): Promise<any> {
           accuracyBonus: true,
           speedBonus: true,
           streakMultiplier: true,
-          adBonuses: true,
-          totalEarninginNaira: true,
-          totalEarning: true,
         },
       });
 
@@ -2123,8 +2200,7 @@ async getCard(userId: number): Promise<any> {
           (q.baseScore || 0) +
           (q.accuracyBonus || 0) +
           (q.speedBonus || 0) +
-          (q.streakMultiplier || 0) +
-          (q.adBonuses || 0);
+          (q.streakMultiplier || 0);
         return sum + pts;
       }, 0);
 
@@ -2175,7 +2251,7 @@ async getCard(userId: number): Promise<any> {
         }
       } catch (err) {
         this.logger.warn(`Failed to fetch USDT rate in getQuizEarnings: ${err?.message}`);
-        totalStablecoin = totalCash > 0 ? totalCash / 1600 : 0;
+        totalStablecoin = 0;
       }
 
       return {
@@ -3674,57 +3750,6 @@ async sweepExpiredSubscriptions(): Promise<number> {
     }
   }
 
-  private async notifyAdmins(
-    title: string,
-    message: string,
-    type: string,
-    data?: Prisma.InputJsonValue,
-  ) {
-    try {
-      const admins = await prisma.user.findMany({
-        where: { roleName: { in: ['superadmin', 'subadmin'] } },
-        select: { id: true },
-      });
-      await Promise.all(
-        admins.map((admin) =>
-          this.notificationService.createNotification(
-            admin.id,
-            title,
-            message,
-            type,
-            undefined,
-            undefined,
-            data,
-          ),
-        ),
-      );
-    } catch (error) {
-      this.logger.error(
-        `Failed to notify admins for ${type}: ${
-          error instanceof Error ? error.message : error
-        }`,
-      );
-    }
-  }
-
-  private async logModerationActivity(activity: {
-    type: ActivityType;
-    actorId?: number;
-    actorName: string;
-    actorEmail: string;
-    metadata: Record<string, any>;
-  }) {
-    try {
-      await this.taskService.logActivity(activity);
-    } catch (error) {
-      this.logger.error(
-        `Failed to log ${activity.type} activity: ${
-          error instanceof Error ? error.message : error
-        }`,
-      );
-    }
-  }
-
   async banClient(
     id: number,
     banReason: string,
@@ -3748,17 +3773,6 @@ async sweepExpiredSubscriptions(): Promise<number> {
       if (!existingUser) {
         throw new NotFoundException('User not found');
       }
-
-      const actingAdmin = await prisma.user.findUnique({
-        where: { id: creatorId },
-        select: { id: true, username: true, firstName: true },
-      });
-      const adminUsername =
-        actingAdmin?.username || actingAdmin?.firstName || `admin_${creatorId}`;
-      const targetUsername =
-        existingUser.username || existingUser.firstName || `user_${id}`;
-      const targetEmail = existingUser.email || '';
-      const reason = String(banReason || '').trim();
 
       // 3. Update user (ban)
       const user = await prisma.user.update({
@@ -3819,43 +3833,35 @@ async sweepExpiredSubscriptions(): Promise<number> {
         submittedBy: 'ADMIN',
       });
 
+      const adminRecordPromise = prisma.user
+        .findUnique({
+          where: { id: creatorId },
+          select: { id: true, username: true },
+        })
+        .then((adminUser) =>
+          this.taskService.recordUserBanned({
+            targetUser: {
+              id: existingUser.id,
+              username: existingUser.username,
+              email: existingUser.email,
+            },
+            bannedBy: {
+              id: adminUser?.id ?? creatorId,
+              username: adminUser?.username ?? 'admin',
+            },
+            reason: banReason,
+          }),
+        )
+        .catch(() => undefined);
+
       await Promise.all([
         historyPromise,
+        adminRecordPromise,
         Promise.race([
           revokeSessionsPromise,
           new Promise<void>((resolve) => setTimeout(resolve, 5000)),
         ]),
       ]);
-
-      await this.notifyAdmins(
-        'User banned',
-        `Admin @${adminUsername} banned @${targetUsername}`,
-        'client_account_banned',
-        {
-          event: 'client_banned',
-          account_type: 'client',
-          banned_by_username: adminUsername,
-          actor_username: adminUsername,
-          admin_username: adminUsername,
-          target_username: targetUsername,
-          ...(reason ? { reason } : {}),
-        },
-      );
-      await this.logModerationActivity({
-        type: ActivityType.client_account_banned,
-        actorId: id,
-        actorName: targetUsername,
-        actorEmail: targetEmail,
-        metadata: {
-          label: 'Client banned:',
-          event: 'client_banned',
-          target_username: targetUsername,
-          banned_by_username: adminUsername,
-          actor_username: adminUsername,
-          ...(reason ? { reason } : {}),
-          mask_email: true,
-        },
-      });
 
       return {
         message: 'Client banned successfully',
@@ -3931,16 +3937,6 @@ async sweepExpiredSubscriptions(): Promise<number> {
         throw new BadRequestException('User is not banned');
       }
 
-      const actingAdmin = await prisma.user.findUnique({
-        where: { id: creatorId },
-        select: { id: true, username: true, firstName: true },
-      });
-      const adminUsername =
-        actingAdmin?.username || actingAdmin?.firstName || `admin_${creatorId}`;
-      const targetUsername =
-        existingUser.username || existingUser.firstName || `user_${id}`;
-      const targetEmail = existingUser.email || '';
-
       // 3. Update user (unban)
       const user = await prisma.user.update({
         where: { id },
@@ -3972,32 +3968,25 @@ async sweepExpiredSubscriptions(): Promise<number> {
         submittedBy: 'ADMIN',
       });
 
-      await this.notifyAdmins(
-        'User unbanned',
-        `Admin @${adminUsername} restored @${targetUsername}'s access`,
-        'client_account_unbanned',
-        {
-          event: 'client_unbanned',
-          account_type: 'client',
-          unbanned_by_username: adminUsername,
-          actor_username: adminUsername,
-          admin_username: adminUsername,
-          target_username: targetUsername,
-        },
-      );
-      await this.logModerationActivity({
-        type: ActivityType.client_account_unbanned,
-        actorId: id,
-        actorName: targetUsername,
-        actorEmail: targetEmail,
-        metadata: {
-          label: 'Client unbanned:',
-          event: 'client_unbanned',
-          target_username: targetUsername,
-          actor_username: adminUsername,
-          mask_email: true,
-        },
-      });
+      const unbanningAdmin = await prisma.user
+        .findUnique({
+          where: { id: creatorId },
+          select: { id: true, username: true },
+        })
+        .catch(() => null);
+      await this.taskService
+        .recordUserUnbanned({
+          targetUser: {
+            id: existingUser.id,
+            username: existingUser.username,
+            email: existingUser.email,
+          },
+          unbannedBy: {
+            id: unbanningAdmin?.id ?? creatorId,
+            username: unbanningAdmin?.username ?? 'admin',
+          },
+        })
+        .catch(() => undefined);
 
       return {
         message: 'Client unbanned successfully',
@@ -4111,7 +4100,11 @@ async sweepExpiredSubscriptions(): Promise<number> {
     }
   }
 
-  async deleteUser(id: number, password?: string, adminActorId?: number) {
+  async deleteUser(
+    id: number,
+    password?: string,
+    actor?: { id?: number; username?: string | null; isAdmin?: boolean },
+  ) {
     try {
       const user = await prisma.user.findUnique({
         where: { id: id },
@@ -4125,20 +4118,6 @@ async sweepExpiredSubscriptions(): Promise<number> {
           throw new ForbiddenException('Current password is incorrect');
         }
       }
-
-      const closingAdmin =
-        adminActorId && adminActorId !== id
-          ? await prisma.user.findUnique({
-              where: { id: adminActorId },
-              select: { id: true, username: true, firstName: true },
-            })
-          : null;
-      const closingAdminUsername =
-        closingAdmin?.username || closingAdmin?.firstName || '';
-      const closedUserUsername =
-        user.username || user.firstName || `user_${id}`;
-      const closedUserEmail = user.email || '';
-      const closedUserRole = String(user.roleName || '').toLowerCase();
 
       // 1. Revoke access from Clerk
       if (user.clerkUserId && this.clerkService) {
@@ -4182,46 +4161,38 @@ async sweepExpiredSubscriptions(): Promise<number> {
         },
       });
 
-      if (closingAdminUsername && closedUserRole === 'client') {
-        await this.notifyAdmins(
-          'Account closed',
-          `Admin @${closingAdminUsername} closed @${closedUserUsername}'s client account`,
-          'client_account_closed',
-          {
-            account_closed: true,
-            account_type: 'client',
-            closed_by_username: closingAdminUsername,
-            actor_username: closingAdminUsername,
-            target_username: closedUserUsername,
-          },
-        );
-      } else if (!closingAdminUsername && closedUserRole === 'client') {
-        await this.notifyAdmins(
-          'Account closed by user',
-          `@${closedUserUsername} closed their own client account`,
-          'client_account_closed_by_user',
-          {
-            account_closed: true,
-            account_type: 'client',
-            target_username: closedUserUsername,
-            username: closedUserUsername,
-            actor_username: closedUserUsername,
-            closed_by: 'user',
-          },
-        );
-        await this.logModerationActivity({
-          type: ActivityType.client_account_closed,
-          actorId: id,
-          actorName: closedUserUsername,
-          actorEmail: closedUserEmail,
-          metadata: {
-            label: 'Client account closed:',
-            event: 'client_account_closed',
-            target_username: closedUserUsername,
-            closed_by: 'user',
-            mask_email: true,
-          },
-        });
+      if (actor?.isAdmin && actor.id && actor.id !== id) {
+        const closingAdmin = actor.username
+          ? { id: actor.id, username: actor.username }
+          : await prisma.user
+              .findUnique({
+                where: { id: actor.id },
+                select: { id: true, username: true },
+              })
+              .catch(() => ({ id: actor.id!, username: 'admin' }));
+        await this.taskService
+          .recordClientAccountClosedByAdmin({
+            targetUser: {
+              id: user.id,
+              username: user.username,
+              email: user.email,
+            },
+            closedBy: {
+              id: closingAdmin?.id ?? actor.id,
+              username: closingAdmin?.username ?? 'admin',
+            },
+          })
+          .catch(() => undefined);
+      } else {
+        await this.taskService
+          .recordClientAccountClosedByUser({
+            targetUser: {
+              id: user.id,
+              username: user.username,
+              email: user.email,
+            },
+          })
+          .catch(() => undefined);
       }
 
       return { message: 'User deleted successfully' };
@@ -4509,11 +4480,15 @@ async findUserByEmail(email: string): Promise<any> {
 
       if (recoveredRewards.referrerWalletCredited) {
         this.emitReferralWalletUpdated(referrer.id);
-        await this.notificationService.referralSignupBonus(referrer.id, user.username);
+        await this.notificationService.referralSignupBonus(
+          referrer.id,
+          user.username,
+          nairaAmount,
+        );
       }
       if (recoveredRewards.refereeRewardGranted) {
         this.emitReferralWalletUpdated(user.id);
-        await this.notificationService.refereeSignupBonus(user.id);
+        await this.notificationService.refereeSignupBonus(user.id, nairaAmount);
       }
       return;
     }
@@ -4600,11 +4575,15 @@ async findUserByEmail(email: string): Promise<any> {
 
     if (rewardsGranted.referrerWalletCredited) {
       this.emitReferralWalletUpdated(referrer.id);
-      await this.notificationService.referralSignupBonus(referrer.id, user.username);
+      await this.notificationService.referralSignupBonus(
+        referrer.id,
+        user.username,
+        nairaAmount,
+      );
     }
     if (rewardsGranted.refereeWalletCredited) {
       this.emitReferralWalletUpdated(user.id);
-      await this.notificationService.refereeSignupBonus(user.id);
+      await this.notificationService.refereeSignupBonus(user.id, nairaAmount);
     }
 
     console.log('[Referral][END] Completed successfully');

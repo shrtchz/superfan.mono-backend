@@ -1020,33 +1020,85 @@ func (s *PaymentService) getCheckingBalanceBreakdown(ctx context.Context, userID
 	return held, math.Max(0, checkingBalance-held), nil
 }
 
-// GetExchangeRates returns live conversion rates for currencies
+// GetExchangeRates returns conversion rates for currencies from the newest
+// admin-configured exchangeRate rows (newest updatedAt wins). Missing rates are
+// filled from explicit environment configuration; nothing is fabricated.
 func (s *PaymentService) GetExchangeRates(ctx context.Context) (map[string]interface{}, error) {
 	var rates []models.ExchangeRate
-	_ = s.db.WithContext(ctx).Order(`"updatedAt" DESC`).Find(&rates).Error
+	if err := s.db.WithContext(ctx).Order(`"updatedAt" DESC, "id" DESC`).Find(&rates).Error; err != nil {
+		return nil, fmt.Errorf("failed to load exchange rates: %w", err)
+	}
 
-	usdtRate := 1500.0
-	usdcRate := 1500.0
-	cngnRate := 1.0
+	var usdtRate, usdcRate, usdRate, cngnRate float64
+	var usdtFound, usdcFound, usdFound, cngnFound bool
 
 	for _, r := range rates {
+		if r.Rate <= 0 {
+			continue
+		}
 		from := strings.ToUpper(strings.TrimSpace(r.FromCurrency))
 		to := strings.ToUpper(strings.TrimSpace(r.ToCurrency))
-		if (from == "USDT" && (to == "NGN" || to == "")) || (from == "USD" && to == "NGN") {
-			if r.Rate > 0 {
-				usdtRate = r.Rate
+		if to != "NGN" && to != "" {
+			continue
+		}
+		switch from {
+		case "USDT":
+			if !usdtFound {
+				usdtRate, usdtFound = r.Rate, true
+			}
+		case "USDC":
+			if !usdcFound {
+				usdcRate, usdcFound = r.Rate, true
+			}
+		case "USD":
+			if !usdFound {
+				usdRate, usdFound = r.Rate, true
+			}
+		case "CNGN":
+			if !cngnFound {
+				cngnRate, cngnFound = r.Rate, true
 			}
 		}
-		if (from == "USDC" && (to == "NGN" || to == "")) || (from == "USD" && to == "NGN") {
-			if r.Rate > 0 {
-				usdcRate = r.Rate
-			}
+	}
+
+	if !usdFound {
+		if value := parsePositiveEnvFloat("NGN_USD_FALLBACK_RATE"); value > 0 {
+			usdRate, usdFound = value, true
 		}
-		if from == "CNGN" && (to == "NGN" || to == "") {
-			if r.Rate > 0 {
-				cngnRate = r.Rate
-			}
+	}
+	if !usdtFound {
+		if usdtRate = parsePositiveEnvFloat("NGN_USDT_FALLBACK_RATE"); usdtRate > 0 {
+			usdtFound = true
+		} else if usdFound {
+			usdtRate, usdtFound = usdRate, true
 		}
+	}
+	if !usdcFound {
+		if usdcRate = parsePositiveEnvFloat("NGN_USDC_FALLBACK_RATE"); usdcRate > 0 {
+			usdcFound = true
+		} else if usdFound {
+			usdcRate, usdcFound = usdRate, true
+		}
+	}
+	if !cngnFound {
+		if cngnRate = parsePositiveEnvFloat("NGN_CNGN_RATE"); cngnRate > 0 {
+			cngnFound = true
+		}
+	}
+	if !cngnFound {
+		// cNGN is a Naira-pegged stablecoin (1 cNGN = 1 NGN).
+		cngnRate = 1.0
+	}
+
+	var missing []string
+	if !usdtFound {
+		missing = append(missing, "USDT")
+	}
+	if !usdcFound {
+		missing = append(missing, "USDC")
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("exchange rate not configured for %s", strings.Join(missing, ", "))
 	}
 
 	return map[string]interface{}{
@@ -1064,6 +1116,18 @@ func (s *PaymentService) GetExchangeRates(ctx context.Context) (map[string]inter
 			"USDC": usdcRate,
 		},
 	}, nil
+}
+
+func parsePositiveEnvFloat(key string) float64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return 0
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil || value <= 0 {
+		return 0
+	}
+	return value
 }
 
 // GetPaymentHistoryByUserID returns all wallet transactions for a user.

@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../prisma/prisma';
 import { NotificationGateway } from './notification.gateway';
 import type { AccountBannedPayload } from '../common/auth/account-ban';
+import { PointsConversionUtil } from '../common/utils/points-conversion.util';
 
 /**
  * Central catalogue of backend notification triggers.
@@ -99,7 +100,10 @@ export type NotificationTrigger =
 
 @Injectable()
 export class NotificationService {
-  constructor(private gateway: NotificationGateway) {}
+  constructor(
+    private gateway: NotificationGateway,
+    private readonly pointsConversionUtil: PointsConversionUtil,
+  ) {}
 
   private sanitizeText(value: string) {
     return String(value ?? '')
@@ -208,30 +212,59 @@ export class NotificationService {
     return this.gateway.kickUserForBan(userId, payload);
   }
 
-  async referralSignupBonus(referrerId: number, refereeUsername: string) {
+  private formatNairaValue(amount: number): string {
+    const safeAmount = Number.isFinite(amount) && amount > 0 ? amount : 0;
+    return safeAmount.toLocaleString('en-US', {
+      minimumFractionDigits: Number.isInteger(safeAmount) ? 0 : 2,
+      maximumFractionDigits: 2,
+    });
+  }
+
+  private async resolveReferralNairaAmount(
+    nairaAmount: number | undefined,
+    points: number,
+  ): Promise<number> {
+    if (typeof nairaAmount === 'number' && Number.isFinite(nairaAmount)) {
+      return nairaAmount;
+    }
+    return this.pointsConversionUtil.pointsToNaira(points);
+  }
+
+  async referralSignupBonus(
+    referrerId: number,
+    refereeUsername: string,
+    nairaAmount?: number,
+  ) {
+    const amount = await this.resolveReferralNairaAmount(nairaAmount, 20000);
     return this.notify(
       referrerId,
       NotificationTriggers.REFERRAL_SIGNUP_BONUS,
       'Referral Bonus - Sign up',
-      `₦20 Earned! @${String(refereeUsername || "").replace(/^@/, "").trim()} signed up with your referral code.`,
+      `₦${this.formatNairaValue(amount)} Earned! @${String(refereeUsername || "").replace(/^@/, "").trim()} signed up with your referral code.`,
     );
   }
 
-  async referralFirstTestBonus(referrerId: number, refereeUsername: string) {
+  async referralFirstTestBonus(
+    referrerId: number,
+    refereeUsername: string,
+    nairaAmount?: number,
+  ) {
+    const amount = await this.resolveReferralNairaAmount(nairaAmount, 10000);
     return this.notify(
       referrerId,
       NotificationTriggers.REFERRAL_FIRST_TEST_BONUS,
       'Referral Bonus - First Test',
-      `₦10 More! @${String(refereeUsername || "").replace(/^@/, "").trim()} completed their first test.`,
+      `₦${this.formatNairaValue(amount)} More! @${String(refereeUsername || "").replace(/^@/, "").trim()} completed their first test.`,
     );
   }
 
-  async refereeSignupBonus(newUserId: number) {
+  async refereeSignupBonus(newUserId: number, nairaAmount?: number) {
+    const amount = await this.resolveReferralNairaAmount(nairaAmount, 20000);
     return this.notify(
       newUserId,
       NotificationTriggers.REFEREE_SIGNUP_BONUS,
       'Welcome Bonus!',
-      'You earned ₦20 for joining with a referral code.',
+      `You earned ₦${this.formatNairaValue(amount)} for joining with a referral code.`,
     );
   }
 
@@ -310,6 +343,18 @@ export class NotificationService {
   }
 
   private versusIdempotencyKeys = new Set<string>();
+  private static readonly MAX_VERSUS_IDEMPOTENCY_KEYS = 10_000;
+  private static readonly VERSUS_DEDUP_WINDOW_MS = 2 * 60 * 1000;
+
+  private rememberVersusIdempotencyKey(key: string) {
+    if (this.versusIdempotencyKeys.size >= NotificationService.MAX_VERSUS_IDEMPOTENCY_KEYS) {
+      const oldest = this.versusIdempotencyKeys.values().next().value;
+      if (oldest !== undefined) {
+        this.versusIdempotencyKeys.delete(oldest);
+      }
+    }
+    this.versusIdempotencyKeys.add(key);
+  }
 
   async createVersusNotification(
     userId: number,
@@ -323,21 +368,23 @@ export class NotificationService {
     }
 
     const sanitizedMessage = this.sanitizeText(message);
+    const dedupSince = new Date(Date.now() - NotificationService.VERSUS_DEDUP_WINDOW_MS);
     const existing = await prisma.notification.findFirst({
       where: {
         userId,
         type,
         message: sanitizedMessage,
+        createdAt: { gte: dedupSince },
       },
       orderBy: { createdAt: 'desc' },
     });
 
     if (existing) {
-      this.versusIdempotencyKeys.add(idempotencyKey);
+      this.rememberVersusIdempotencyKey(idempotencyKey);
       return existing;
     }
 
-    this.versusIdempotencyKeys.add(idempotencyKey);
+    this.rememberVersusIdempotencyKey(idempotencyKey);
     return this.createNotification(userId, title, message, type);
   }
 
@@ -347,18 +394,20 @@ export class NotificationService {
     mode: string,
     jackpot: number,
     versusId: number = 0,
+    settingsSummary?: string,
   ) {
     const formattedMode = String(mode || '').toLowerCase().includes('schedule')
       ? 'Schedule H2H'
       : 'Live 1v1';
     const cleanHost = String(hostUsername || '').replace(/^@/, '').trim();
     const formattedJackpot = Number(jackpot).toLocaleString();
+    const settingsPart = settingsSummary ? ` (${settingsSummary})` : '';
 
     const title = 'New Versus Request!';
     const msg =
       formattedMode === 'Schedule H2H'
-        ? `New Versus request! @${cleanHost} challenged you to a Schedule H2H for a ₦${formattedJackpot} jackpot. It starts in 48hrs. Tap to respond.`
-        : `New Versus request! @${cleanHost} challenged you to a Live 1v1 for a ₦${formattedJackpot} jackpot. Tap to respond.`;
+        ? `New Versus request! @${cleanHost} challenged you to a Schedule H2H${settingsPart} for a ₦${formattedJackpot} jackpot. Expires in 48hrs. Tap to respond.`
+        : `New Versus request! @${cleanHost} challenged you to a Live 1v1${settingsPart} for a ₦${formattedJackpot} jackpot. Tap to respond.`;
 
     const idempotencyKey = `versus_${versusId}_request_received_${opponentId}`;
     return this.createVersusNotification(
@@ -374,10 +423,15 @@ export class NotificationService {
     hostId: number,
     opponentUsername: string,
     versusId: number = 0,
+    mode: string = 'LIVE_1V1',
   ) {
     const cleanOpponent = String(opponentUsername || '').replace(/^@/, '').trim();
+    const isSchedule =
+      String(mode || '').toLowerCase().includes('schedule') ||
+      String(mode || '').toLowerCase().includes('h2h');
+    const formattedMode = isSchedule ? 'Schedule H2H' : 'Live 1v1';
     const title = 'Versus Request Accepted!';
-    const msg = `@${cleanOpponent} accepted your Versus request. Start the match when you're ready.`;
+    const msg = `@${cleanOpponent} accepted your ${formattedMode} Versus request. Start the match when you're ready.`;
 
     const idempotencyKey = `versus_${versusId}_request_accepted_${hostId}`;
     return this.createVersusNotification(
@@ -631,9 +685,12 @@ export class NotificationService {
   }
 
   async adRewardCredited(userId: number, amountNaira?: number) {
-    const formattedAmount = typeof amountNaira === 'number' && Number.isFinite(amountNaira)
-      ? (Number.isInteger(amountNaira) ? String(amountNaira) : amountNaira.toFixed(2))
-      : '1';
+    let amount = amountNaira;
+    if (typeof amount !== 'number' || !Number.isFinite(amount)) {
+      const adsRate = await this.pointsConversionUtil.getConversionRate('ads');
+      amount = await this.pointsConversionUtil.pointsToNaira(adsRate, 'ads');
+    }
+    const formattedAmount = this.formatNairaValue(amount);
     return this.notify(
       userId,
       NotificationTriggers.AD_REWARD_CREDITED,
@@ -766,13 +823,18 @@ export class NotificationService {
     return { sent: userIds.length };
   }
 
-  async manualCreditApplied(userId: number, amountNaira = 2) {
-    const msg = `₦${amountNaira} added from a recent live quiz.`;
+  async manualCreditApplied(userId: number, amountNaira?: number) {
+    const amount = typeof amountNaira === 'number' && Number.isFinite(amountNaira) ? amountNaira : 0;
+    const msg = `₦${this.formatNairaValue(amount)} added from a recent live quiz.`;
     return this.notify(userId, NotificationTriggers.MANUAL_CREDIT_APPLIED, msg, msg);
   }
 
-  async midQuizAdPoints(userId: number, points = 200) {
-    const msg = `+${points} PTS added to your score.`;
+  async midQuizAdPoints(userId: number, points?: number) {
+    const resolvedPoints =
+      typeof points === 'number' && Number.isFinite(points) && points > 0
+        ? points
+        : await this.pointsConversionUtil.getConversionRate('ads');
+    const msg = `+${resolvedPoints} PTS added to your score.`;
     return this.notify(userId, NotificationTriggers.MID_QUIZ_AD_POINTS, msg, msg);
   }
 

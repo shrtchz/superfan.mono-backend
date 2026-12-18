@@ -842,13 +842,226 @@ export class TaskService {
     return activities;
   }
 
+  private normalizeHandle(value?: string | null, fallback = 'User'): string {
+    const cleaned = String(value || '')
+      .trim()
+      .replace(/^@+/, '');
+    return cleaned || fallback;
+  }
+
+  private async notifyAllActiveAdmins(
+    title: string,
+    message: string,
+    type?: string,
+    data?: Record<string, unknown>,
+  ) {
+    try {
+      const admins = await prisma.user.findMany({
+        where: {
+          roleName: { in: ['superadmin', 'subadmin'] },
+          isDeleted: false,
+        },
+        select: { id: true },
+      });
+
+      await Promise.all(
+        admins.map((admin) =>
+          this.notificationService.createNotification(
+            admin.id,
+            title,
+            message,
+            type,
+            undefined,
+            undefined,
+            data as any,
+          ),
+        ),
+      );
+    } catch (notifErr) {
+      console.error(`[TasksService] Failed to notify admins (${type || title}):`, notifErr);
+    }
+  }
+
+  async recordAdminAccountClosed(params: {
+    targetAdmin: { id: number; username?: string | null; email?: string | null };
+    closedBy: { id: number; username?: string | null; email?: string | null };
+  }) {
+    const targetHandle = this.normalizeHandle(params.targetAdmin.username, 'admin');
+    const ownerHandle = this.normalizeHandle(params.closedBy.username, 'superadmin');
+    const maskedEmail = this.maskEmail(params.targetAdmin.email || '');
+
+    const activity = await this.logActivity({
+      type: ActivityType.report_submitted,
+      actorId: params.closedBy.id,
+      actorName: ownerHandle,
+      actorEmail: maskedEmail,
+      metadata: {
+        eventType: 'admin_account_closed',
+        label: `Admin account closed: @${targetHandle}`,
+        headline: `Admin account closed: @${targetHandle}`,
+        subtitle: `Closed by Super Admin @${ownerHandle} · ID: ${maskedEmail}`,
+        tag: { label: 'Closed', tone: 'red' },
+        targetUsername: targetHandle,
+        actorUsername: ownerHandle,
+        maskedEmail,
+      },
+    });
+
+    await this.notifyAllActiveAdmins(
+      'Admin account closed',
+      `@${targetHandle}'s admin access was removed by @${ownerHandle}`,
+      'admin_account_closed',
+    );
+
+    return activity;
+  }
+
+  async recordClientAccountClosedByAdmin(params: {
+    targetUser: { id: number; username?: string | null; email?: string | null };
+    closedBy: { id: number; username?: string | null; email?: string | null };
+  }) {
+    const targetHandle = this.normalizeHandle(params.targetUser.username, 'user');
+    const adminHandle = this.normalizeHandle(params.closedBy.username, 'admin');
+    const maskedEmail = this.maskEmail(params.targetUser.email || '');
+
+    const activity = await this.logActivity({
+      type: ActivityType.report_submitted,
+      actorId: params.closedBy.id,
+      actorName: adminHandle,
+      actorEmail: maskedEmail,
+      metadata: {
+        eventType: 'client_account_closed_by_admin',
+        label: `Client account closed: @${targetHandle}`,
+        headline: `Client account closed: @${targetHandle}`,
+        subtitle: `Closed by Admin @${adminHandle} · ID: ${maskedEmail}`,
+        tag: { label: 'Closed', tone: 'red' },
+        targetUsername: targetHandle,
+        actorUsername: adminHandle,
+        maskedEmail,
+      },
+    });
+
+    await this.notifyAllActiveAdmins(
+      'Account closed',
+      `Admin @${adminHandle} closed @${targetHandle}'s client account`,
+      'client_account_closed_by_admin',
+    );
+
+    return activity;
+  }
+
+  async recordClientAccountClosedByUser(params: {
+    targetUser: { id: number; username?: string | null; email?: string | null };
+  }) {
+    const targetHandle = this.normalizeHandle(params.targetUser.username, 'user');
+    const maskedEmail = this.maskEmail(params.targetUser.email || '');
+
+    const activity = await this.logActivity({
+      type: ActivityType.report_submitted,
+      actorId: undefined,
+      actorName: targetHandle,
+      actorEmail: maskedEmail,
+      metadata: {
+        eventType: 'client_account_closed_by_user',
+        label: `Client account closed: @${targetHandle}`,
+        headline: `Client account closed: @${targetHandle}`,
+        subtitle: `Closed by the user · ID: ${maskedEmail}`,
+        tag: { label: 'Closed', tone: 'gray' },
+        targetUsername: targetHandle,
+        maskedEmail,
+      },
+    });
+
+    await this.notifyAllActiveAdmins(
+      'Account closed by user',
+      `@${targetHandle} closed their own client account`,
+      'client_account_closed_by_user',
+    );
+
+    return activity;
+  }
+
+  async recordUserBanned(params: {
+    targetUser: { id: number; username?: string | null; email?: string | null };
+    bannedBy: { id: number; username?: string | null };
+    reason?: string | null;
+  }) {
+    const targetHandle = this.normalizeHandle(params.targetUser.username, 'user');
+    const adminHandle = this.normalizeHandle(params.bannedBy.username, 'admin');
+    const maskedEmail = this.maskEmail(params.targetUser.email || '');
+    const trimmedReason = String(params.reason || '').trim();
+
+    const activity = await this.logActivity({
+      type: ActivityType.report_submitted,
+      actorId: params.bannedBy.id,
+      actorName: adminHandle,
+      actorEmail: maskedEmail,
+      metadata: {
+        eventType: 'user_banned',
+        label: `Client banned: @${targetHandle}`,
+        headline: `Client banned: @${targetHandle}`,
+        subtitle: trimmedReason
+          ? `Banned by Admin @${adminHandle} · Reason: ${trimmedReason} · ID: ${maskedEmail}`
+          : `Banned by Admin @${adminHandle} · ID: ${maskedEmail}`,
+        tag: { label: 'Banned', tone: 'red' },
+        targetUsername: targetHandle,
+        actorUsername: adminHandle,
+        reason: trimmedReason || null,
+        maskedEmail,
+      },
+    });
+
+    await this.notifyAllActiveAdmins(
+      'User banned',
+      `Admin @${adminHandle} banned @${targetHandle}`,
+      'admin_user_banned',
+      trimmedReason ? { reason: trimmedReason } : undefined,
+    );
+
+    return activity;
+  }
+
+  async recordUserUnbanned(params: {
+    targetUser: { id: number; username?: string | null; email?: string | null };
+    unbannedBy: { id: number; username?: string | null };
+  }) {
+    const targetHandle = this.normalizeHandle(params.targetUser.username, 'user');
+    const adminHandle = this.normalizeHandle(params.unbannedBy.username, 'admin');
+    const maskedEmail = this.maskEmail(params.targetUser.email || '');
+
+    const activity = await this.logActivity({
+      type: ActivityType.report_submitted,
+      actorId: params.unbannedBy.id,
+      actorName: adminHandle,
+      actorEmail: maskedEmail,
+      metadata: {
+        eventType: 'user_unbanned',
+        label: `Client unbanned: @${targetHandle}`,
+        headline: `Client unbanned: @${targetHandle}`,
+        subtitle: `Unbanned by Admin @${adminHandle} · ID: ${maskedEmail}`,
+        tag: { label: 'Active', tone: 'green' },
+        targetUsername: targetHandle,
+        actorUsername: adminHandle,
+        maskedEmail,
+      },
+    });
+
+    await this.notifyAllActiveAdmins(
+      'User unbanned',
+      `Admin @${adminHandle} restored @${targetHandle}'s access`,
+      'admin_user_unbanned',
+    );
+
+    return activity;
+  }
+
   async userRegistered(user: {
     id: number;
     name: string;
     email: string;
     role: string;
   }) {
-    const actorName = user.name || 'User';
+    const actorName = this.normalizeHandle(user.name, 'User');
     const actorEmail = user.email || '';
     const role = user.role || 'client';
     const activity = await this.logActivity({
@@ -857,32 +1070,18 @@ export class TaskService {
       actorName,
       actorEmail,
       metadata: {
-        role, // ✅ store role here
-        label: `New ${role.toLowerCase()} registered`, // optional readable text
+        role,
+        label: `New ${role.toLowerCase()} registered`,
       },
     });
 
-    // Notify all superadmin and subadmin users
-    try {
-      const admins = await prisma.user.findMany({
-        where: {
-          roleName: { in: ['superadmin', 'subadmin'] },
-        },
-        select: { id: true, username: true },
-      });
-
-      await Promise.all(
-        admins.map((admin) =>
-          this.notificationService.createNotification(
-            admin.id,
-            `New user Signup`,
-            `${role} account. @${actorName}`,
-          ),
-        ),
-      );
-    } catch (notifErr) {
-      console.error('[TasksService] Failed to notify admins of registration:', notifErr);
-    }
+    // Notify all active superadmin and subadmin users
+    const isClient = role.toLowerCase() === 'client';
+    await this.notifyAllActiveAdmins(
+      isClient ? 'New client signed up' : 'New user signed up',
+      `@${actorName} created a ${role.toLowerCase()} account`,
+      isClient ? 'client_signup' : 'user_signup',
+    );
 
     return activity;
   }
@@ -1005,6 +1204,7 @@ export class TaskService {
     await this.notificationService.referralFirstTestBonus(
       referral.referrerId,
       referee?.username ?? 'Your referee',
+      referrerNaira,
     );
   }
 

@@ -418,6 +418,8 @@ model VersusRequest {
   hostId                 Int
   opponentId             Int
   mode                   String
+  isAppFunded            Boolean   @default(false)
+  jackpotCampaignId      String?
   jackpot                Float
   hostShare              Float
   opponentShare          Float
@@ -468,6 +470,8 @@ model VersusRequest {
   @@index([hostId])
   @@index([opponentId])
   @@index([status, expiresAt])
+  @@index([isAppFunded, jackpotCampaignId])
+  @@index([mode])
 }
 
 model Friend {
@@ -1167,10 +1171,6 @@ enum ActivityType {
   content_approved
   report_submitted
   subadmin_registered
-  admin_account_closed
-  client_account_closed
-  client_account_banned
-  client_account_unbanned
   credit
   debit
 }
@@ -1221,21 +1221,29 @@ enum EarningStatus {
 }
 
 enum QuestionPreference {
-  Q5  @map("5")
-  Q10 @map("10")
-  Q15 @map("15")
-  Q20 @map("20")
-  Q25 @map("25")
-  Q30 @map("30")
+  Q5    @map("5")
+  Q10   @map("10")
+  Q15   @map("15")
+  Q20   @map("20")
+  Q25   @map("25")
+  Q30   @map("30")
+  Q50   @map("50")
+  Q100  @map("100")
+  Q200  @map("200")
+  Q400  @map("400")
+  Q1000 @map("1000")
 }
 
 enum TimePreference {
-  T5  @map("5")
-  T10 @map("10")
-  T15 @map("15")
-  T20 @map("20")
-  T25 @map("25")
-  T30 @map("30")
+  T5        @map("5")
+  T10       @map("10")
+  T15       @map("15")
+  T20       @map("20")
+  T25       @map("25")
+  T30       @map("30")
+  T45       @map("45")
+  T60       @map("60")
+  UNLIMITED @map("unlimited")
 }
 
 enum BankTransferStatus {
