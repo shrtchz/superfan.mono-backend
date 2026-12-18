@@ -74,6 +74,14 @@ func (s *ledgerServiceImpl) GetPeriodCloseReport(ctx context.Context, period str
 		return nil, err
 	}
 	end := start.AddDate(0, 1, 0)
+	if result, err := accounting.EnsureLedgerJournals(ctx, s.db); err != nil {
+		if !isTableMissingError(err) {
+			return nil, err
+		}
+		log.Printf("[LEDGER] LedgerJournalLine table not yet migrated, skipping journal backfill: %v", err)
+	} else if result.Backfilled > 0 || result.Removed > 0 {
+		log.Printf("[LEDGER] Auto-backfilled %d journals and removed %d stale journal lines before period close report", result.Backfilled, result.Removed)
+	}
 	report := &PeriodCloseReport{
 		Period: start.Format("2006-01"),
 		Label:  label,

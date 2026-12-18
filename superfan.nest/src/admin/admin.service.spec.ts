@@ -7,7 +7,6 @@ import { TaskService } from '../tasks/tasks.service';
 import { PointsConversionUtil } from '../common/utils/points-conversion.util';
 import { prisma } from '../prisma/prisma';
 import { AdminAccessChangeService } from '../notification/admin-access-change.service';
-import { ActivityType } from '../common/enums/task.enum';
 
 // Mock dependencies
 jest.mock('../prisma/prisma', () => ({
@@ -84,6 +83,7 @@ describe('AdminService - inviteAdmin & access levels', () => {
     taskService = {
       subadminRegistered: jest.fn().mockResolvedValue(true),
       logActivity: jest.fn().mockResolvedValue({ id: 1 }),
+      recordAdminAccountClosed: jest.fn().mockResolvedValue({ id: 1 }),
     };
     pointsConversionUtil = {
       getConversionRateDetails: jest.fn(),
@@ -580,22 +580,18 @@ describe('AdminService - inviteAdmin & access levels', () => {
       expect(accessChangeService.record).toHaveBeenCalledWith(
         txMock,
         expect.objectContaining({
-          accountClosed: true,
           roleAfter: 'deleted',
         }),
       );
-      expect(taskService.logActivity).toHaveBeenCalledWith({
-        type: ActivityType.admin_account_closed,
-        actorId: 12,
-        actorName: 'odofin',
-        actorEmail: 'abamoda8j@protonmail.com',
-        metadata: {
-          label: 'Admin account closed:',
-          event: 'admin_account_closed',
-          target_username: 'odofin',
-          closed_by_username: 'babat',
-          closed_by_role: 'Super Admin',
-          closed: true,
+      expect(taskService.recordAdminAccountClosed).toHaveBeenCalledWith({
+        targetAdmin: {
+          id: 12,
+          username: 'odofin',
+          email: 'abamoda8j@protonmail.com',
+        },
+        closedBy: {
+          id: 3,
+          username: 'babat',
         },
       });
     });
